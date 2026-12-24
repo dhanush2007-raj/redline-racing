@@ -1056,7 +1056,8 @@ p {
   border-radius: 3px;
 }
 #steerVal {
-  min-width: 7.4em;
+  min-width: 8.2em;
+  white-space: nowrap;
   text-align: right;
   color: #cfe4ff;
 }

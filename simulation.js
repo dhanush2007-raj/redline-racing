@@ -27,8 +27,10 @@ export const tracks = [
 }))
 export const LAPS = 3
 export const DEFAULT_SENSITIVITY = 65
-export const DEFAULT_STEER_ANGLE = 33
+export const DEFAULT_STEER_ANGLE = 'auto'
+export const AUTO_STEER_ANGLE = { street: 31, race: 22 }
 export const DEFAULT_WHEEL_DEG = 'auto'
+export const AUTO_WHEEL_DEG = { street: 1080, race: 360 }
 export const DEFAULT_STEER_ASSIST = true
 export const DEFAULT_RIVAL_STRENGTH = 100
 export const DEFAULT_RIVAL_COMP = 50
@@ -326,7 +328,9 @@ export class Simulation {
     this.rivalStrength = DEFAULT_RIVAL_STRENGTH
     this.rivalComp = DEFAULT_RIVAL_COMP
     this.smartRival = DEFAULT_SMART_RIVAL
-    this.wheelRatio = this.race ? 3.14159 / 0.52 : 7.85398 / 0.58
+    this.wheelRatio = this.race
+      ? (AUTO_WHEEL_DEG.race * 0.5) / AUTO_STEER_ANGLE.race
+      : (AUTO_WHEEL_DEG.street * 0.5) / AUTO_STEER_ANGLE.street
     this._mlFeatures = new Float32Array(RIVAL_INPUT_DIM)
     this._nearCache = null
     this.p = {
@@ -337,6 +341,8 @@ export class Simulation {
       turn: 0,
       steer: 0,
       steerDeg: 0,
+      baseLockDeg: this.race ? AUTO_STEER_ANGLE.race : AUTO_STEER_ANGLE.street,
+      maxLockDeg: this.race ? AUTO_STEER_ANGLE.race : AUTO_STEER_ANGLE.street,
       wheelDeg: 0,
       gear: 1,
       rpm: this.spec.idle,
@@ -660,24 +666,36 @@ export class Simulation {
     const demand = hasAnalogSteer
       ? Math.sign(rawDemand) * Math.pow(abs(rawDemand), analogExpo)
       : rawDemand
-    const baseLock =
-      settings.steerAngle != null
-        ? (clamp(settings.steerAngle, 24, 42) * Math.PI) / 180
-        : this.race
-          ? 0.52
-          : 0.58
-    const capLock = Math.max(0.64, baseLock * 1.1)
+    const rawAngle = settings.steerAngle
+    let baseLock
+    if (rawAngle === undefined) {
+      baseLock = this.race ? 0.52 : 0.58
+    } else if (rawAngle === 'auto' || rawAngle === null || rawAngle === '' || +rawAngle === 0) {
+      baseLock = ((this.race ? AUTO_STEER_ANGLE.race : AUTO_STEER_ANGLE.street) * Math.PI) / 180
+    } else {
+      const parsed = Number(rawAngle)
+      baseLock = Number.isFinite(parsed)
+        ? (clamp(parsed, 16, 42) * Math.PI) / 180
+        : ((this.race ? AUTO_STEER_ANGLE.race : AUTO_STEER_ANGLE.street) * Math.PI) / 180
+    }
+    const capLock =
+      rawAngle === undefined ? Math.max(0.64, baseLock * 1.1) : Math.max(baseLock * 1.15, baseLock + 0.04)
+    const rawWheel = settings.wheelDeg
     const lockToLock =
-      settings.wheelDeg && settings.wheelDeg !== 'auto'
-        ? clamp(+settings.wheelDeg, 180, 1080)
+      rawWheel != null && rawWheel !== '' && rawWheel !== 'auto' && Number.isFinite(+rawWheel)
+        ? clamp(+rawWheel, 180, 1080)
         : this.race
-          ? 360
-          : 900
+          ? AUTO_WHEEL_DEG.race
+          : AUTO_WHEEL_DEG.street
     this.wheelRatio = ((lockToLock * Math.PI) / 360) / baseLock
     const assistOn = settings.steerAssist ?? DEFAULT_STEER_ASSIST
     const beta = Math.atan2(v, Math.max(speed, 4))
+    // Scale the speed-attenuation knee gently with baseLock so realistic low-speed racks
+    // (e.g. 16°-22° F1) keep high-speed stability without starving mid-speed cornering authority.
+    const refLock = this.race ? 0.52 : 0.58
+    const speedKnee = (this.race ? 158 : 96) * Math.pow(refLock / baseLock, 0.75)
     // Filter digital directions, but allow a faster change of lock when catching a slide.
-    const maxLock = Math.min(capLock, baseLock / (1 + speed ** 2 / (this.race ? 158 : 96)))
+    const maxLock = Math.min(capLock, baseLock / (1 + speed ** 2 / speedKnee))
     const counter = assistOn ? clamp((abs(beta) - 0.055) * 4, 0, 1) * (u > 4 ? 1 : 0) : 0
     const assist = assistOn ? clamp(beta * 0.74, -0.43, 0.43) * counter * (1 - p.hand * 0.76) : 0
     // Keep short taps usable at speed. A reversal crosses centre sooner
@@ -695,6 +713,7 @@ export class Simulation {
         : 12.5
     p.steer = ease(p.steer, steering, response + counter * 6)
     p.steerDeg = (p.steer * 180) / Math.PI
+    p.baseLockDeg = (baseLock * 180) / Math.PI
     p.maxLockDeg = (maxLock * 180) / Math.PI
     p.wheelDeg = p.steerDeg * this.wheelRatio
     // Resolve longitudinal and lateral forces at each loaded contact patch.
@@ -721,10 +740,13 @@ export class Simulation {
       Math.max(0, speed / dt - resistance),
       g * Math.min(0.99, p.pedal * 0.98 + p.hand * 0.37),
     )
+    // Ideal Ackermann at parking/hairpin speeds; progressively reduced at F1 racing speeds.
+    const ackermann = this.race ? clamp(1 - (speed - 12) / 38, 0.35, 1) : 1
     for (const w of wheels) {
       const front = !w.axle
       // Ackermann geometry: both front wheels follow their own turning radius.
-      const steer = (front ? Math.atan(lock / Math.max(0.25, 1 - (w.x * lock) / L)) : 0) + w.toe
+      const steer =
+        (front ? Math.atan(lock / Math.max(0.25, 1 - (ackermann * w.x * lock) / L)) : 0) + w.toe
       const vx = u - p.turn * w.x
       const slip = Math.atan((v - p.turn * w.z) / Math.max(abs(vx), 3.5)) - steer * clamp(vx / 3.5, -1, 1)
       const cap = (w.grip * mu) / mass

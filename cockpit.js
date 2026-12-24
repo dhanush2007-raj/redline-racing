@@ -177,7 +177,7 @@ export function cockpit(body, f1) {
     draw(renderer, scene, player, sim, active, quality, ip) {
       const p = sim.p
       const steer = ip ? ip.steer : p.steer
-      const ratio = sim.wheelRatio || (f1 ? 6.04 : 13.5)
+      const ratio = sim.wheelRatio || (f1 ? 8.18 : 17.42)
       wheel.rotation.z = -steer * ratio
       if (f1) {
         column.position.z = active ? -0.605 : anchor.z

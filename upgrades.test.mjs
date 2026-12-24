@@ -9,6 +9,9 @@ import {
   LAPS,
   angle,
   DEFAULT_SENSITIVITY,
+  DEFAULT_STEER_ANGLE,
+  AUTO_STEER_ANGLE,
+  AUTO_WHEEL_DEG,
   idmAccel,
   pickCircuitLane,
 } from './simulation.js'
@@ -481,9 +484,9 @@ test('ML Smart Rival handles 125% strength / 100% comp in rain & dry traffic, re
 })
 
 test('exact steering angle calibration on Supra & F1, analog sensitivity scaling, and zero far-traffic 10 Hz drift', () => {
-  // Exact steering degrees on BOTH Supra and F1 when steerAngle is specified
+  // Exact steering degrees on BOTH Supra and F1 across the full 16°-42° manual override range
   for (const ti of [0, 2]) {
-    for (const deg of [24, 33, 42]) {
+    for (const deg of [16, 22, 31, 33, 42]) {
       const s = new Simulation(tracks[ti])
       s.cars = []
       s.countdown = 0
@@ -492,7 +495,7 @@ test('exact steering angle calibration on Supra & F1, analog sensitivity scaling
         Math.abs(s.p.steerDeg - deg) < 0.05,
         `${tracks[ti].id} steerAngle=${deg} gave ${s.p.steerDeg.toFixed(2)}`,
       )
-      const expectedWheel = ti === 2 ? 180 : 450
+      const expectedWheel = ti === 2 ? AUTO_WHEEL_DEG.race / 2 : AUTO_WHEEL_DEG.street / 2
       assert(Math.abs(s.p.wheelDeg - expectedWheel) < 0.5)
     }
   }
@@ -523,4 +526,149 @@ test('exact steering angle calibration on Supra & F1, analog sensitivity scaling
   far.contact = 0
   stepSim(s, 1.5, {})
   assert.equal(far.ox, 0, 'Tiny residual c.ox should zero-snap to re-enable 10 Hz throttling')
+})
+
+test('Auto per-vehicle steering specs (Supra 31°/1080°, F1 22°/360°), high-speed holds, Ackermann & UI bounds', () => {
+  assert.equal(DEFAULT_STEER_ANGLE, 'auto')
+  assert.deepEqual(AUTO_STEER_ANGLE, { street: 31, race: 22 })
+  assert.deepEqual(AUTO_WHEEL_DEG, { street: 1080, race: 360 })
+
+  // 1. Auto mode (and 0 / null / invalid fallback) selects realistic per-vehicle steering lock & wheel lock-to-lock
+  for (const mode of ['auto', 0, null, 'invalid']) {
+    const supra = new Simulation(tracks[0])
+    supra.cars = []
+    stepSim(supra, 1.0, { steer: 1 }, { steerAngle: mode, wheelDeg: 'auto' })
+    assert(Math.abs(supra.p.steerDeg - 31) < 0.05, `Supra mode=${mode} got ${supra.p.steerDeg}`)
+    assert(Math.abs(supra.p.wheelDeg - 540) < 0.5, `Supra mode=${mode} wheel got ${supra.p.wheelDeg}`)
+
+    const f1 = new Simulation(tracks[2])
+    f1.cars = []
+    f1.countdown = 0
+    stepSim(f1, 1.0, { steer: 1 }, { steerAngle: mode, wheelDeg: 'auto' })
+    assert(Math.abs(f1.p.steerDeg - 22) < 0.05, `F1 mode=${mode} got ${f1.p.steerDeg}`)
+    assert(Math.abs(f1.p.wheelDeg - 180) < 0.5, `F1 mode=${mode} wheel got ${f1.p.wheelDeg}`)
+  }
+
+  // 2. Explicit 1080° wheel lock works on F1 as well, and invalid wheelDeg falls back safely (never NaN)
+  {
+    const f1 = new Simulation(tracks[2])
+    f1.cars = []
+    f1.countdown = 0
+    stepSim(f1, 1.0, { steer: 1 }, { steerAngle: 'auto', wheelDeg: '1080' })
+    assert(Math.abs(f1.p.wheelDeg - 540) < 0.5)
+    stepSim(f1, 0.1, { steer: 1 }, { steerAngle: 'auto', wheelDeg: 'bad' })
+    assert(Number.isFinite(f1.p.wheelDeg) && Math.abs(f1.p.wheelDeg - 180) < 0.5)
+  }
+
+  // 3. Backward-compatibility when steerAngle is omitted (undefined -> upstream 0.58 / 0.52 rad)
+  {
+    const supra = new Simulation(tracks[0])
+    supra.cars = []
+    stepSim(supra, 1.0, { steer: 1 }, {})
+    assert(Math.abs(supra.p.steer - 0.58) < 0.002)
+
+    const f1 = new Simulation(tracks[2])
+    f1.cars = []
+    f1.countdown = 0
+    stepSim(f1, 1.0, { steer: 1 }, {})
+    assert(Math.abs(f1.p.steer - 0.52) < 0.002)
+  }
+
+  // 4. F1 Ackermann: strong at low/hairpin speed, reduced at racing speed, inner > outer at both
+  {
+    const measureAck = (speed) => {
+      const f1 = new Simulation(tracks[2])
+      f1.cars = []
+      f1.countdown = 0
+      f1.p.speed = speed
+      stepSim(f1, 0.25, { steer: 0.8 }, { steerAngle: 'auto' })
+      const [fl, fr] = f1.p.suspension.wheels
+      assert(fr.steer > fl.steer && fl.steer > 0)
+      return (fr.steer - fl.steer) / ((fr.steer + fl.steer) * 0.5)
+    }
+    const lowRatio = measureAck(4)
+    const highRatio = measureAck(55)
+    assert(lowRatio > highRatio * 2, `Expected low-speed F1 Ackermann (${lowRatio}) > high-speed (${highRatio})`)
+  }
+
+  // 5. High-speed keyboard controllability: 500 ms A hold at 132 km/h (Supra) and 400 ms D hold at 180 km/h (F1)
+  {
+    const runTokyoHold = (steerAngle) => {
+      const s = new Simulation(tracks[0])
+      s.cars = []
+      Object.assign(s.p, { x: -2.5, z: 120, yaw: 0, speed: 132 / 3.6, gear: 3 })
+      let wall = false
+      for (let i = 0; i < 60; i++) {
+        s.tick(1 / 120, { gas: true, left: true }, { trans: 'auto', sens: DEFAULT_SENSITIVITY, steerAngle })
+        if (s.atWall) wall = true
+      }
+      const holdSteer = Math.abs(s.p.steerDeg)
+      for (let i = 0; i < 60; i++) {
+        s.tick(1 / 120, { gas: true }, { trans: 'auto', sens: DEFAULT_SENSITIVITY, steerAngle })
+        if (s.atWall) wall = true
+      }
+      return { x: s.p.x, holdSteer, wall, hits: s.p.damage.events.length }
+    }
+    const autoTokyo = runTokyoHold('auto')
+    const wideTokyo = runTokyoHold(42)
+    assert.equal(autoTokyo.wall, false, 'Supra Auto 500ms hold at 132 km/h should not clip wall')
+    assert.equal(autoTokyo.hits, 0)
+    assert(Math.abs(autoTokyo.x) < 7.5, `Supra stayed cleanly in road (x=${autoTokyo.x.toFixed(2)})`)
+    assert(autoTokyo.holdSteer < wideTokyo.holdSteer)
+
+    const runAlpineHold = (steerAngle) => {
+      const s = new Simulation(tracks[2])
+      s.cars = []
+      s.countdown = 0
+      Object.assign(s.p, s.road.at(0, 2.35), { progress: 0, speed: 180 / 3.6, gear: 4 })
+      let wall = false
+      for (let i = 0; i < 48; i++) {
+        s.tick(1 / 120, { gas: true, right: true }, { trans: 'auto', sens: DEFAULT_SENSITIVITY, steerAngle })
+        if (s.atWall) wall = true
+      }
+      const holdSteer = Math.abs(s.p.steerDeg)
+      for (let i = 0; i < 60; i++) {
+        s.tick(1 / 120, { gas: true }, { trans: 'auto', sens: DEFAULT_SENSITIVITY, steerAngle })
+        if (s.atWall) wall = true
+      }
+      const off = Math.abs(s.road.nearest(s.p.x, s.p.z).offset)
+      return { off, holdSteer, wall, hits: s.p.damage.events.length }
+    }
+    const autoAlpine = runAlpineHold('auto')
+    const old33Alpine = runAlpineHold(33)
+    assert.equal(autoAlpine.wall, false, 'F1 Auto 400ms hold at 180 km/h should not hit barrier')
+    assert.equal(autoAlpine.hits, 0)
+    assert(autoAlpine.off < 9.0, `F1 stayed on asphalt (offset=${autoAlpine.off.toFixed(2)})`)
+    assert(autoAlpine.holdSteer < old33Alpine.holdSteer, 'F1 Auto (22°) should be calmer than old 33° at 180 km/h')
+    assert(autoAlpine.off < old33Alpine.off)
+  }
+
+  // 6. F1 with Auto (22°) and manual minimum (16°) both complete 3 continuous laps on Alpine GP and Marina GP
+  for (const track of tracks.slice(2)) {
+    for (const steerAngle of ['auto', 16]) {
+      const sim = new Simulation(track),
+        p = sim.p
+      for (let i = 0; i < 120 * 230 && !sim.finished; i++) {
+        const goal = sim.road.at(p.progress + 6 + p.speed * 0.47)
+        const diff = angle(Math.atan2(goal.x - p.x, p.z - goal.z) - p.yaw)
+        let target = 74
+        for (let d = 0; d <= 120; d += 10) {
+          const k = Math.abs(angle(sim.road.at(p.progress + d + 10).yaw - sim.road.at(p.progress + d - 10).yaw)) / 20
+          target = Math.min(target, Math.sqrt(10 / (k + 0.0005) + 23 * d))
+        }
+        sim.tick(
+          1 / 120,
+          { gas: p.speed < target, brake: p.speed > target + 1, left: diff < -0.007, right: diff > 0.007, hand: false },
+          { trans: 'auto', sens: DEFAULT_SENSITIVITY, steerAngle },
+        )
+      }
+      assert(sim.finished, `${track.id} with steerAngle=${steerAngle} should finish 3 laps`)
+    }
+  }
+
+  // 7. HTML exposes Auto notch + 16°-42° range on #steerAngle and 1080° on #wheelDeg
+  const html = fs.readFileSync(path.join(repoDir, 'index.html'), 'utf8')
+  assert(/id="steerAngle"[^>]*min="15"[^>]*max="42"/.test(html), '#steerAngle should have min="15" (Auto) max="42"')
+  assert(/value="1080"/.test(html), '#wheelDeg should include 1080° option')
+  assert(/Auto \(1080° \/ 360°\)/.test(html), '#wheelDeg Auto label should show 1080° / 360°')
 })

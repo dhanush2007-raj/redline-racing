@@ -10,6 +10,7 @@ import {
   angle,
   DEFAULT_SENSITIVITY,
   DEFAULT_STEER_ANGLE,
+  AUTO_STEER_ANGLE,
   DEFAULT_WHEEL_DEG,
   DEFAULT_STEER_ASSIST,
   DEFAULT_RIVAL_STRENGTH,
@@ -86,9 +87,24 @@ let settings = {
 try {
   const saved = JSON.parse(localStorage.redline1 || '{}')
   if (!saved.steeringVersion && saved.sens === 50) delete saved.sens
+  if ((saved.steeringVersion || 0) < 3 && saved.steerAngle === 33) delete saved.steerAngle
   Object.assign(settings, saved)
 } catch {}
-settings.steeringVersion = 2
+settings.steeringVersion = 3
+if (
+  settings.steerAngle === 'auto' ||
+  settings.steerAngle == null ||
+  settings.steerAngle === '' ||
+  +settings.steerAngle === 0
+) {
+  settings.steerAngle = 'auto'
+} else {
+  const parsedSteer = Number(settings.steerAngle)
+  settings.steerAngle = Number.isFinite(parsedSteer) ? Math.round(clamp(parsedSteer, 16, 42)) : 'auto'
+}
+const allowedWheelDegs = new Set(['auto', '270', '360', '540', '720', '900', '1080'])
+settings.wheelDeg = allowedWheelDegs.has(String(settings.wheelDeg)) ? String(settings.wheelDeg) : 'auto'
+const STEER_ANGLE_AUTO_VAL = 15
 if (!settings.keys.events) {
   const used = Object.values(settings.keys)
   settings.keys.events = [
@@ -125,6 +141,18 @@ function syncSimSettings() {
   sim.rivalComp = clamp(settings.rivalComp ?? DEFAULT_RIVAL_COMP, 0, 100)
   sim.smartRival = settings.smartRival ?? DEFAULT_SMART_RIVAL
 }
+function updateSteerAngleOutput() {
+  const activeRace = sim ? sim.race : tracks[selected].race
+  const autoDeg = activeRace ? AUTO_STEER_ANGLE.race : AUTO_STEER_ANGLE.street
+  const isAuto = settings.steerAngle === 'auto'
+  $('steerAngleOut').value = isAuto ? 'Auto (' + autoDeg + '°)' : settings.steerAngle + '°'
+  $('steerAngle').setAttribute(
+    'aria-valuetext',
+    isAuto
+      ? 'Auto (' + autoDeg + ' degrees for current vehicle)'
+      : settings.steerAngle + ' degrees',
+  )
+}
 function save() {
   try {
     localStorage.redline1 = JSON.stringify(settings)
@@ -132,7 +160,7 @@ function save() {
   $('sound').innerHTML = icon(settings.audio ? 'sound' : 'mute')
   $('sound').setAttribute('aria-label', settings.audio ? 'Mute audio' : 'Enable audio')
   $('percent').value = settings.sens + '%'
-  $('steerAngleOut').value = settings.steerAngle + '°'
+  updateSteerAngleOutput()
   $('rivalStrengthOut').value = settings.rivalStrength + '%'
   $('rivalCompOut').value = settings.rivalComp + '%'
   $('motionPercent').value = settings.roadMotion + '%'
@@ -164,6 +192,7 @@ function select(index) {
   $('location').textContent = t.location
   $('model').textContent = t.model
   Array.from($('cards').children).forEach((c, i) => c.setAttribute('aria-pressed', i === selected))
+  updateSteerAngleOutput()
 }
 select(0)
 $('prev').onclick = () => select(selected - 1)
@@ -235,13 +264,20 @@ document.querySelectorAll('.settings').forEach(
       ]) {
         const c = $(k),
           check = c.type === 'checkbox'
-        c[check ? 'checked' : 'value'] = settings[k]
+        c[check ? 'checked' : 'value'] =
+          k === 'steerAngle' && settings[k] === 'auto' ? STEER_ANGLE_AUTO_VAL : settings[k]
         c.oninput = () => {
-          settings[k] = check ? c.checked : c.type === 'range' ? +c.value : c.value
+          if (k === 'steerAngle') {
+            const v = +c.value
+            settings.steerAngle = v <= STEER_ANGLE_AUTO_VAL ? 'auto' : clamp(v, 16, 42)
+          } else {
+            settings[k] = check ? c.checked : c.type === 'range' ? +c.value : c.value
+          }
           save()
           if (k === 'haptic') buzz(50)
         }
       }
+      updateSteerAngleOutput()
       $('hapticNote').textContent =
         navigator.vibrate || actuator()
           ? 'Vibration on bumps, impacts, curbs, gear changes and skids.'
@@ -581,7 +617,13 @@ function hud() {
   const r = p.rpm / sim.spec.red
   $('rev').style.setProperty('--pct', 100 * r + '%')
   $('rev').style.setProperty('--color', r > 0.9 ? '#ff4328' : 'var(--lime)')
-  const maxDeg = Math.max(4, p.maxLockDeg || settings.steerAngle || DEFAULT_STEER_ANGLE)
+  const fallbackDeg =
+    typeof settings.steerAngle === 'number'
+      ? settings.steerAngle
+      : sim.race
+        ? AUTO_STEER_ANGLE.race
+        : AUTO_STEER_ANGLE.street
+  const maxDeg = Math.max(4, p.maxLockDeg || fallbackDeg)
   const steerDeg = p.steerDeg || 0
   const steerPct = clamp((Math.abs(steerDeg) / maxDeg) * 50, 0, 50)
   const bar = $('steerBar')
