@@ -1,0 +1,564 @@
+import { bodyDamage } from './deformation.js'
+import { roadCar, opponents } from './garage.js'
+import { Optics } from './optics.js'
+import * as T from './vendor/three.module.min.js'
+import { environment } from './scenery.js'
+import { vehicle, shell, mesh, texture, basic, radial } from './vehicles.js'
+import { angle, random, clamp } from './simulation.js'
+const { sin, cos, abs } = Math
+
+function reflections(night, rnd) {
+  const face = texture(256, 256, (c) => {
+    const g = c.createLinearGradient(0, 0, 0, 256)
+    g.addColorStop(0, night ? '#244686' : '#4698ee')
+    g.addColorStop(0.465, '#ffffff')
+    g.addColorStop(0.5, '#171723')
+    g.addColorStop(1, '#161820')
+    c.fillStyle = g
+    c.fillRect(0, 0, 256, 256)
+    for (let i = 0; i < 22; i++) {
+      let x = rnd() * 256,
+        h = rnd() * 90
+      c.fillStyle = night ? '#0b1729' : '#536479'
+      c.fillRect(x, 128 - h, 17, h)
+      for (let j = 0; j < h - 4; j += 6) {
+        c.fillStyle = rnd() > 0.4 ? '#213243' : '#dfeaff'
+        c.fillRect(x + 1, 128 - h + j, 13, 3)
+      }
+      if (night && i % 2) {
+        c.fillStyle = i % 3 ? '#66aaff' : '#ff3566'
+        c.fillRect(x, 114 - h, 5, h + 15)
+      }
+    }
+  }).image
+  const top = texture(32, 32, (c) => {
+    c.fillStyle = night ? '#4562a1' : '#8bcaff'
+    c.fillRect(0, 0, 32, 32)
+  }).image
+  const cube = new T.CubeTexture([face, face, top, face, face, face])
+  cube.colorSpace = T.SRGBColorSpace
+  cube.needsUpdate = true
+  return cube
+}
+async function traffic(sim, scene) {
+  const make = await opponents(sim.race).catch(() => null)
+  const detailed = []
+  const items = [],
+    box = new T.BoxGeometry(),
+    tire = new T.CylinderGeometry(0.34, 0.34, 0.305, 12)
+  const black = new T.MeshLambertMaterial({ color: 0x141622 }),
+    glass = basic(0x122036),
+    red = basic(0xff2323),
+    light = basic(0xedffff)
+  const colors = [0xed3442, 0xffb42e, 0x13c6b2, 0x2649ed, 0xe5e9f0, 0x393749, 0x555368]
+  const mat = colors.map((color) => new T.MeshPhongMaterial({ color }))
+  const disk = basic(0x141521)
+  sim.cars.forEach((car, i) => {
+    const g = new T.Group()
+    scene.add(g)
+    items.push(g)
+    if (make) {
+      const car = make(colors[i % 7])
+      car.deform = bodyDamage(car)
+      detailed.push(car)
+      scene.add(car)
+    }
+    const b = (m, x, y, z, w, h, d) => mesh(g, box, m, x, y, z).scale.set(w, h, d)
+    const f = sim.race,
+      paint = mat[i % 7]
+    b(disk, 0, 0.046, 0, 1.92, 0.01, 4.2)
+    for (const s of [-1, 1]) {
+      for (const j of [-1, 1])
+        mesh(g, tire, black, s * 0.824, 0.34, j * (f ? 1.72 : 1.31)).rotation.z = Math.PI / 2
+      if (!f) {
+        b(light, 0.631 * s, 0.63, -2.116, 0.415, 0.154, 0.028)
+        b(red, 0.617 * s, 0.64, 2.112, 0.484, 0.15, 0.022)
+      }
+    }
+    if (f) {
+      b(black, 0, 0.17, 0, 1.61, 0.13, 3.7)
+      shell(g, paint, [
+        [-2.6, 0.15, 0.21, 0.3],
+        [-0.46, 0.34, 0.16, 0.68],
+        [0.44, 0.42, 0.16, 0.98],
+        [1.95, 0.19, 0.18, 0.46],
+      ])
+      shell(g, paint, [
+        [-0.74, 0.59, 0.18, 0.55],
+        [-0.55, 0.824, 0.17, 0.66],
+        [0.58, 0.78, 0.17, 0.62],
+        [1.47, 0.33, 0.17, 0.37],
+      ])
+      b(black, 0, 0.68, 0.167, 0.466, 0.275, 0.65)
+      b(paint, 0, 0.789, 0.46, 0.343, 0.596, 0.415)
+      b(black, 0, 0.617, 1.98, 0.21, 0.755, 0.133)
+      b(paint, 0, 0.91, 2.172, 1.27, 0.245, 0.43)
+      b(black, 0, 0.153, -2.359, 1.88, 0.14, 0.49)
+      b(red, 0, 0.366, 2.083, 0.123, 0.153, 0.12)
+      b(black, 0, 0.78, 2.16, 1.24, 0.062, 0.34)
+      b(light, 0, 0.955, 2.393, 0.66, 0.043, 0.012)
+      for (const s of [-1, 1]) {
+        b(black, s * 0.593, 0.848, 2.151, 0.037, 0.417, 0.46)
+        b(black, 0, 0.35, s * 1.72, 1.64, 0.036, 0.31)
+      }
+    } else {
+      shell(g, paint, [
+        [-2.11, 0.832, 0.19, 0.717],
+        [-1.56, 0.934, 0.15, 0.842],
+        [0.44, 0.94, 0.14, 0.91],
+        [1.68, 0.945, 0.17, 0.928],
+        [2.11, 0.869, 0.218, 0.866],
+      ])
+      shell(g, glass, [
+        [-1.39, 0.83, 0.76, 0.85],
+        [-0.54, 0.788, 0.78, 1.356],
+        [0.63, 0.798, 0.78, 1.364],
+        [1.535, 0.788, 0.78, 0.903],
+      ])
+      b(paint, 0, 1.351, 0.08, 1.302, 0.043, 1.26)
+      b(black, 0, 0.341, 2.12, 1.74, 0.165, 0.047)
+      b(light, 0, 0.536, 2.135, 0.429, 0.116, 0.025)
+    }
+    g.children.forEach((m) => (m.castShadow = true))
+  })
+  return (p) =>
+    items.forEach((g, i) => {
+      const c = sim.cars[i]
+      const dist = Math.hypot(c.x - p.x, c.z - p.z)
+      const high = !c.hidden && make && dist < (sim.race ? 115 : 58)
+      if (make) {
+        const model = detailed[i]
+        if (high) model.deform(c.damage)
+        model.visible = high
+        model.position.set(c.x, c.y || 0, c.z)
+        model.rotation.set(Math.atan(c.grade || 0), -c.yaw, 0, 'YXZ')
+      }
+      g.visible = !c.hidden && !high && dist < 205
+      g.position.set(c.x, c.y || 0, c.z)
+      g.rotation.set(Math.atan(c.grade || 0), -c.yaw, 0, 'YXZ')
+    })
+}
+function tireEffects(scene, glow, rnd) {
+  const marks = new T.InstancedMesh(
+    new T.PlaneGeometry(),
+    new T.MeshBasicMaterial({ color: 0x080914, transparent: true, opacity: 0.55, depthWrite: false }),
+    360,
+  )
+  marks.count = 0
+  marks.frustumCulled = false
+  scene.add(marks)
+  const puff = Array.from({ length: 30 }, () => {
+    const cloud = new T.Sprite(
+      new T.SpriteMaterial({
+        map: glow,
+        transparent: true,
+        depthWrite: false,
+        opacity: 0,
+        color: 0xc9cbd4,
+      }),
+    )
+    cloud.visible = false
+    scene.add(cloud)
+    return cloud
+  })
+  let index = 0,
+    next = 0,
+    last = null
+  const stamp = new T.Object3D()
+  return (p, dt, wet, reset) => {
+    if (reset) last = null
+    for (const cloud of puff)
+      if (cloud.visible) {
+        cloud.position.y += 0.94 * dt
+        cloud.scale.multiplyScalar(1 + 2.1 * dt)
+        cloud.material.opacity -= dt * 0.61
+        cloud.visible = cloud.material.opacity > 0
+      }
+    const drift = p.slip > 0.13 && abs(p.speed) > 5
+    const spray = wet && abs(p.speed) > 10
+    if (!drift && !spray) {
+      last = null
+      return
+    }
+    const tires = p.suspension.wheels
+      .slice(2)
+      .map(
+        (w) =>
+          new T.Vector3(
+            p.x - sin(p.yaw) * w.mountZ + w.x * cos(p.yaw),
+            (p.y || 0) - w.mountZ * (p.grade || 0) + 0.044 + w.road,
+            p.z + cos(p.yaw) * w.mountZ + w.x * sin(p.yaw),
+          ),
+      )
+    if (last && tires[0].distanceTo(last[0]) < (drift ? 0.16 : 0.65)) return
+    tires.forEach((v, i) => {
+      const wheel = p.suspension.wheels[i + 2]
+      if (!wheel.load || wheel.off) return
+      const cloud = puff[next++ % puff.length]
+      cloud.visible = true
+      cloud.position.copy(v)
+      cloud.position.y += 0.12
+      if (spray) {
+        cloud.position.x -= sin(p.yaw) * 0.47
+        cloud.position.z += cos(p.yaw) * 0.47
+      }
+      cloud.scale.setScalar((drift ? 0.75 : 1.08) + rnd() * 0.56)
+      cloud.material.opacity = drift ? 0.47 : Math.min(0.26, abs(p.speed) * 0.0052)
+      if (!drift || !last || wheel.curb) return
+      const d = v.distanceTo(last[i])
+      if (d > 6) return
+      stamp.position.lerpVectors(v, last[i], 0.5)
+      stamp.rotation.set(-Math.PI / 2, Math.atan2(v.x - last[i].x, v.z - last[i].z), 0, 'YXZ')
+      stamp.scale.set(0.25, d + 0.07, 1)
+      stamp.updateMatrix()
+      marks.setMatrixAt(index++ % 360, stamp.matrix)
+      marks.count = Math.min(360, index)
+      marks.instanceMatrix.needsUpdate = true
+    })
+    last = tires
+  }
+}
+function leaves(sim, scene, rnd) {
+  const count = 640
+  const leaves = new T.InstancedMesh(new T.OctahedronGeometry(0.09), new T.MeshBasicMaterial(), count)
+  leaves.frustumCulled = false
+  scene.add(leaves)
+  const obj = new T.Object3D()
+  const a = Array.from({ length: count }, (_, i) => {
+    leaves.setColorAt(
+      i,
+      new T.Color(
+        sim.track.id === 'tokyo'
+          ? [0xf87a94, 0xffc3db, 0xe3798f][i % 3]
+          : [0xe39031, 0xc47325, 0x928649][i % 3],
+      ),
+    )
+    return { x: 9999, z: 9999, y: 0 }
+  })
+  return (p, dt) => {
+    leaves.visible = !sim.tunnel
+    if (!leaves.visible) return
+    a.forEach((q, i) => {
+      if (Math.abs(q.x - p.x) > 52 || Math.abs(q.z - p.z) > 52) {
+        q.x = p.x + rnd() * 98 - 49
+        q.z = p.z + rnd() * 98 - 49
+        q.y = i % 3 ? 0 : rnd() * 8
+        if (i % 3 === 0 && !sim.race && !sim.mile) {
+          if (i % 2) q.x = Math.round(q.x / sim.stepX) * sim.stepX + (i % 4 === 1 ? 1 : -1) * 9
+          else q.z = Math.round(q.z / sim.stepZ) * sim.stepZ + (i % 4 === 2 ? 1 : -1) * 9
+        }
+      }
+      const dx = q.x - p.x,
+        dz = q.z - p.z
+      if (q.y === 0 && dx * dx + dz * dz < 8 && abs(p.speed) > 9 && rnd() < 0.11)
+        q.y = 0.32 + rnd() * 0.84
+      if (q.y > 0) {
+        q.x += dt * (1.3 + sin(sim.time * 3 + i))
+        q.z += dt * cos(sim.time * 3 + i)
+        q.y = Math.max(0, q.y - dt * (0.8 + 0.4 * sin(i)))
+        if (!q.y && i % 3 === 0) q.x = 9999
+      }
+      const ground =
+        (p.y || 0) + (sim.mile ? sim.mile.grade * (dx * sin(sim.mile.yaw) - dz * cos(sim.mile.yaw)) : 0)
+      obj.position.set(q.x, ground + q.y + 0.056, q.z)
+      obj.scale.set(0.53, 0.16, 1)
+      obj.rotation.set(q.y * 2, i + q.y, q.y * 4)
+      obj.updateMatrix()
+      leaves.setMatrixAt(i, obj.matrix)
+      if (i === count - 1) leaves.instanceMatrix.needsUpdate = true
+    })
+  }
+}
+function collisionParticles(scene) {
+  const n = 72,
+    points = new T.BufferGeometry()
+  const coords = new T.BufferAttribute(new Float32Array(n * 6), 3)
+  const colors = new T.BufferAttribute(new Float32Array(n * 6), 3)
+  points.setAttribute('position', coords)
+  points.setAttribute('color', colors)
+  const sparks = new T.LineSegments(
+    points,
+    new T.LineBasicMaterial({
+      vertexColors: true,
+      blending: T.AdditiveBlending,
+      transparent: true,
+      depthWrite: false,
+    }),
+  )
+  sparks.frustumCulled = false
+  scene.add(sparks)
+  const debris = Array.from({ length: n }, () => ({ life: 0 }))
+  const fragments = new T.InstancedMesh(
+    new T.TetrahedronGeometry(),
+    new T.MeshStandardMaterial({ metalness: 0.46, roughness: 0.4 }),
+    36,
+  )
+  fragments.frustumCulled = false
+  fragments.count = 0
+  scene.add(fragments)
+  const pose = new T.Object3D(),
+    chipColor = new T.Color()
+  let cursor = 0
+  return {
+    burst(p, m, { nx, nz, x: localX, z: localZ }) {
+      const x = p.x + cos(p.yaw) * localX - sin(p.yaw) * localZ
+      const z = p.z + sin(p.yaw) * localX + cos(p.yaw) * localZ
+      for (let i = 0; i < Math.min(n, m * 2); i++) {
+        const k = (Math.random() - 0.5) * Math.min(21, m * 0.8)
+        Object.assign(debris[cursor++ % n], {
+          x,
+          z,
+          floor: (p.y || 0) + 0.06,
+          y: (p.y || 0) + 0.23 + 0.25 * Math.random(),
+          vx: nx * 2 + k * nz,
+          vz: nz * 2 - k * nx,
+          vy: Math.random() * 3.6,
+          chip: m > 9 && i % 2 === 1,
+          size: 0.02 + Math.random() * 0.068,
+          life: m > 9 && i % 2 === 1 ? 2.2 + Math.random() * 1.5 : 0.16 + Math.random() * 0.48,
+        })
+      }
+    },
+    update(dt) {
+      let count = 0,
+        chips = 0
+      for (const q of debris) {
+        if (q.life <= 0) continue
+        q.life -= dt
+        q.vy -= (q.chip ? 9.81 : 14) * dt
+        q.x += q.vx * dt
+        q.z += q.vz * dt
+        q.y += q.vy * dt
+        if (q.y < q.floor) {
+          q.y = q.floor
+          q.vy *= -0.32
+          q.vx *= 0.66
+          q.vz *= 0.66
+        }
+        if (q.chip && chips < 36) {
+          const size = q.size * Math.min(1, q.life * 2)
+          pose.position.set(q.x, q.y, q.z)
+          pose.scale.set(size, 0.16 * size, size * 0.63)
+          const tumble = q.y > 0.064 ? q.life * 17 : 0
+          pose.rotation.set(tumble, q.size * 51, tumble * 0.53)
+          pose.updateMatrix()
+          fragments.setMatrixAt(chips, pose.matrix)
+          fragments.setColorAt(chips++, chipColor.set(q.size < 0.045 ? 0xabb9cb : 0x1e2229))
+          continue
+        }
+        const luminance = clamp(q.life * 5, 0, 1)
+        coords.setXYZ(count, q.x, q.y, q.z)
+        colors.setXYZ(count++, luminance * 3, luminance * 0.86, luminance * 0.21)
+        coords.setXYZ(count, q.x - q.vx * 0.026, q.y - q.vy * 0.026, q.z - q.vz * 0.026)
+        colors.setXYZ(count++, 0, 0, 0)
+      }
+      fragments.count = chips
+      if (chips) fragments.instanceMatrix.needsUpdate = fragments.instanceColor.needsUpdate = true
+      sparks.visible = !!count
+      points.setDrawRange(0, count)
+      coords.needsUpdate = colors.needsUpdate = true
+    },
+  }
+}
+export class World {
+  constructor(canvas) {
+    this.renderer = new T.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' })
+    this.camera = new T.PerspectiveCamera(59, 1, 0.065, 1450)
+    this.cameraMode = 0
+    this.orbit = 0
+    canvas.addEventListener('pointerdown', (e) => {
+      if (this.cameraMode === 2 || this.drag != null) return
+      this.drag = e.pointerId
+      this.lastX = e.clientX
+      canvas.setPointerCapture(e.pointerId)
+    })
+    canvas.addEventListener('pointermove', (e) => {
+      if (this.drag !== e.pointerId) return
+      this.orbit = angle(this.orbit + ((e.clientX - this.lastX) * 5.6) / innerWidth)
+      this.lastX = e.clientX
+    })
+    canvas.addEventListener('lostpointercapture', () => (this.drag = null))
+  }
+  clear() {
+    if (!this.scene) return
+    this.player?.cabin?.dispose()
+    this.player?.deform(null)
+    this.optics?.dispose()
+    const resources = new Set()
+    this.scene.traverse((obj) => {
+      if (obj.shadow) resources.add(obj.shadow)
+      if (obj.isInstancedMesh) resources.add(obj)
+      if (obj.geometry) resources.add(obj.geometry)
+      if (obj.material) {
+        resources.add(obj.material)
+        for (const value of Object.values(obj.material)) if (value?.isTexture) resources.add(value)
+      }
+    })
+    resources.forEach((r) => r.dispose())
+    this.scene = null
+  }
+  async build(sim, quality) {
+    this.clear()
+    this.sim = sim
+    const scene = (this.scene = new T.Scene()),
+      glow = radial(),
+      rnd = random(21)
+    this.wind = environment(scene, sim, glow)
+    try {
+      this.player = await roadCar(sim.race, sim.track.night, glow)
+    } catch (error) {
+      console.warn('Using lightweight vehicle', error)
+      this.player = vehicle(sim.race, reflections(sim.track.night, rnd), glow, sim.track.night)
+    }
+    this.orbit = this.kick = 0
+    this.particles = collisionParticles(scene)
+    scene.add(this.player.group)
+    this.player.group.traverse((obj) => {
+      if (obj.isMesh && !obj.material.transparent) obj.castShadow = true
+    })
+    this.skids = tireEffects(scene, glow, rnd)
+    this.cars = await traffic(sim, scene)
+    this.leaves = leaves(sim, scene, rnd)
+    this.optics = new Optics(scene, this.renderer, sim.track.night)
+    this.snap = true
+    this.quality(quality)
+    this.cameraMode = 0
+  }
+  impact(m, contact) {
+    if (m > 5) this.particles.burst(this.sim.p, m, contact)
+    this.kick = Math.min(1, m / 22)
+    this.hitTime = 0
+    this.hitAxis = contact
+  }
+  quality(level) {
+    this.level = level
+    this.renderer.shadowMap.enabled = level !== 'low' && !this.sim.track.night
+    this.renderer.shadowMap.type = T.PCFShadowMap
+    this.adaptive = level === 'auto'
+    this.limit = level === 'high' ? 3200000 : level === 'low' ? 430000 : 1720000
+    this.scale = 1
+    this.frames = 0
+    this.elapsed = 0
+  }
+  render(dt) {
+    const { camera, renderer, sim } = this,
+      p = sim.p
+    const w = innerWidth,
+      h = innerHeight
+    this.elapsed += dt
+    this.frames++
+    if (this.adaptive && this.elapsed > 1.6) {
+      const fps = this.frames / this.elapsed
+      if (fps < 40) this.scale = Math.max(0.5, this.scale - 0.13)
+      if (fps > 56) this.scale = Math.min(1, this.scale + 0.055)
+      this.frames = this.elapsed = 0
+    }
+    const ratio = Math.min(devicePixelRatio, Math.sqrt(this.limit / (w * h))) * this.scale
+    if (this.w !== w || this.h !== h || this.ratio !== ratio) {
+      renderer.setSize(w * ratio, h * ratio, false)
+      this.w = w
+      this.h = h
+      this.ratio = ratio
+      camera.aspect = w / h
+    }
+    this.particles.update(dt)
+    this.skids(p, dt, !sim.tunnel && sim.climate.wet > 0.18, this.snap)
+    p.headlights = sim.tunnel ? 1 : Math.max(1 - sim.climate.day, sim.climate.rain, sim.climate.fog)
+    this.cars(p)
+    this.leaves(p, dt)
+    this.player.update(p, dt)
+    const altitude = p.y || 0,
+      grade = p.grade || 0
+    this.player.group.position.y = altitude
+    this.player.group.rotation.set(Math.atan(grade), -p.yaw, 0, 'YXZ')
+    const s = Math.min(1, abs(p.speed) / 76),
+      mode = this.cameraMode
+    const chase = mode === 0,
+      inside = mode === 3 && !!this.player.cabin,
+      hood = mode === 2 || mode === 3
+    if (this.snap || hood) this.yaw = p.yaw
+    this.snap = false
+    const drift = hood ? 0 : Math.atan2(p.side, Math.max(6, p.speed))
+    this.yaw += angle(p.yaw + drift * 0.64 - this.yaw) * (1 - Math.exp(-dt * 8.8))
+    if (this.drag == null) this.orbit *= Math.exp(-dt * 5.4)
+    const yaw = this.yaw + (hood ? 0 : this.orbit),
+      dx = sin(yaw),
+      dz = -cos(yaw),
+      portrait = w < h
+    let dist = (chase ? (sim.race ? 6.68 : 6.19) : 9.27) + (portrait ? 2.23 : 0) + s * 0.85
+    const suspension = p.suspension
+    const y = hood ? (sim.race ? 1.04 : 1.08) : chase ? (sim.race ? 2.08 : 1.94) : 4.47
+    if (hood) dist = sim.race ? -0.97 : -0.88
+    if (!sim.race && !hood) {
+      for (let d = 0.5; d < dist; d += 0.25) {
+        const x = p.x - dx * d,
+          z = p.z - dz * d
+        const { x: u, z: v } = sim.city.local(x, z)
+        if (
+          !sim.city.outside(x, z) &&
+          !sim.city.bypass(x, z) &&
+          abs(u - Math.round(u / sim.stepX) * sim.stepX) > 12.6 &&
+          abs(v - Math.round(v / sim.stepZ) * sim.stepZ) > 12.6
+        ) {
+          dist = d - 0.5
+          break
+        }
+      }
+    }
+    const lift = hood ? suspension.heave - dist * suspension.pitch : suspension.heave * 0.42
+    camera.position.set(p.x - dx * dist, y + lift, p.z - dz * dist)
+    if (this.kick > 0.001) {
+      this.hitTime += dt
+      this.kick *= Math.exp(-dt * 6.6)
+      const swing = -this.kick * Math.sin(this.hitTime * 24) * (hood ? 0.12 : 0.49)
+      camera.position.x += swing * this.hitAxis.nx
+      camera.position.z += swing * this.hitAxis.nz
+      camera.position.y += this.kick * 0.106 * Math.sin(this.hitTime * 50)
+    }
+    camera.lookAt(
+      p.x + dx * 13,
+      hood ? -0.14 + lift + suspension.pitch * 8 : chase ? -0.69 : -0.88,
+      p.z + dz * 13,
+    )
+    camera.fov = (portrait ? 68 : 54) + s * 10
+    camera.rotateZ(
+      suspension.roll * (hood ? 0.72 : 0.18) +
+        (this.kick || 0) * 0.021 * Math.sin((this.hitTime || 0) * 37),
+    )
+    if (inside) {
+      const side = sim.race ? 0 : -0.347
+      const eyeZ = sim.race ? -0.162 : 0.355
+      const lean = clamp(-p.ay * 0.0016, -0.028, 0.028)
+      camera.position.addScaledVector(new T.Vector3(dx, 0, dz), dist - eyeZ)
+      camera.position.x += (side + lean) * cos(yaw)
+      camera.position.z += (side + lean) * sin(yaw)
+      camera.position.y +=
+        (sim.race ? 0.823 : 1.057) - y + (dist - eyeZ) * suspension.pitch + side * suspension.roll
+      camera.rotation.set(
+        -0.119 + suspension.pitch * 0.86 - p.ax * 0.0011,
+        -yaw - clamp(this.orbit, -1.12, 1.12) - p.turn * 0.063,
+        suspension.roll * 0.87,
+        'YXZ',
+      )
+      camera.fov = (portrait ? 91 : sim.race ? 78 : 72) + s * 4
+    }
+    camera.position.y += altitude - dist * grade * cos(yaw - p.yaw)
+    if (grade) camera.rotateX(Math.atan(grade) * cos(yaw - p.yaw))
+    camera.updateProjectionMatrix()
+    this.renderer.shadowMap.enabled = this.level !== 'low' && this.scale > 0.64 && sim.climate.day > 0.08
+    this.wind(dt, camera)
+    this.player.cabin?.draw(renderer, this.scene, this.player.group, sim, inside, this.level)
+    this.optics.draw(
+      renderer,
+      camera,
+      this.player.group,
+      this.adaptive && this.scale < 0.55 ? 'low' : this.level,
+      this.kick,
+      abs(p.speed),
+      sim.climate,
+      sim.tunnel,
+      !!sim.mile,
+    )
+    if (inside && camera.aspect < 0.92) this.player.cabin.strip.draw(renderer, camera.aspect)
+  }
+}

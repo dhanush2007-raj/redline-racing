@@ -1,0 +1,8 @@
+# Local exports and development files
+*.zip
+/screenshots/
+.DS_Store
+node_modules/
+.env
+.env.*
+*.log

@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no"
+    />
+    <meta name="theme-color" content="#070910" />
+    <title>Redline — Racing Simulator</title>
+    <link rel="icon" href="icon.svg" />
+    <link rel="preload" href="art/title.ttf" as="font" type="font/ttf" crossorigin />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main id="home">
+      <div id="hero"></div>
+      <header>
+        <div class="brand">
+          <svg viewBox="0 0 64 36" fill="currentColor">
+            <path d="M0 36 21 0h9L9 36zm14 0L35 0h10L24 36zm15 0L50 0h14L43 36z" /></svg
+          >REDLINE
+        </div>
+        <nav>
+          <button id="sound" class="round" aria-label="Mute audio"></button
+          ><button class="round settings" data-icon="gear" aria-label="Settings"></button>
+        </nav>
+      </header>
+      <section id="feature">
+        <div id="mode" class="label"></div>
+        <h1 id="title"></h1>
+        <div class="details">
+          <span data-icon="pin"></span><span id="location"></span><i></i><span data-icon="car"></span
+          ><span id="model"></span>
+        </div>
+        <button class="action" id="drive"><span>Drive</span><span data-icon="fast"></span></button>
+      </section>
+      <section id="selector">
+        <div class="label">
+          Select track
+          <div class="line"></div>
+          <button id="prev" aria-label="Previous track" data-icon="left"></button
+          ><button id="next" aria-label="Next track" data-icon="right"></button>
+        </div>
+        <div id="cards"></div>
+      </section>
+    </main>
+    <div id="game" hidden>
+      <canvas id="view"></canvas>
+      <div id="hud">
+        <div id="info"></div>
+        <nav>
+          <button
+            id="events"
+            hidden
+            aria-label="Challenges"
+            data-icon="trophy"
+            class="round"
+            title="Challenges"
+          ></button>
+          <button
+            id="recover"
+            data-icon="reset"
+            class="round"
+            aria-label="Recover and repair"
+            title="Recover and repair"
+          ></button
+          ><button id="camera" data-icon="camera" class="round" aria-label="Change camera"></button
+          ><button id="pause" data-icon="pause" class="round" aria-label="Pause"></button>
+        </nav>
+        <canvas id="map" width="400" height="400"></canvas>
+        <div id="meter">
+          <div id="rev"></div>
+          <b id="gear">1</b><strong id="speed">0</strong><span>km/h</span><small id="rpm"></small>
+        </div>
+        <div id="objective" hidden></div>
+        <div id="combo" hidden></div>
+        <div id="cue" hidden></div>
+        <div id="hint"></div>
+        <div id="message"></div>
+        <div id="touch">
+          <div>
+            <button data-key="left" data-icon="left" aria-label="Steer left"></button
+            ><button data-key="right" data-icon="right" aria-label="Steer right"></button>
+          </div>
+          <div><button data-key="down">−</button><button data-key="up">+</button></div>
+          <div>
+            <button data-key="hand" aria-label="Handbrake">P</button
+            ><button data-key="brake" aria-label="Brake and reverse">Brake</button
+            ><button data-key="gas">Gas</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div id="loading" hidden>
+      <div class="brand">REDLINE</div>
+      <p>Preparing track…</p>
+    </div>
+    <dialog id="panel">
+      <div class="heading">
+        <h2></h2>
+        <button class="round" id="close" aria-label="Close" data-icon="close"></button>
+      </div>
+      <div id="options">
+        <div class="tabs">
+          <button id="general">Driving</button><button id="controls">Key bindings</button>
+        </div>
+        <section id="driving">
+          <label
+            >Transmission<select id="trans">
+              <option value="auto">Automatic</option>
+              <option value="manual">Manual</option>
+            </select></label
+          >
+          <label
+            >Steering sensitivity <output id="percent"></output
+            ><input id="sens" type="range" min="20" max="100" step="5"
+          /></label>
+          <label
+            >Graphics<select id="quality">
+              <option value="auto">Adaptive</option>
+              <option value="high">High</option>
+              <option value="low">Performance</option>
+            </select></label
+          >
+          <label
+            >Time of day<select id="daytime">
+              <option value="auto">Day / night cycle</option>
+              <option value="day">Midday</option>
+              <option value="sunset">Sunset</option>
+              <option value="night">Night</option>
+            </select></label
+          >
+          <label
+            >Weather<select id="weather">
+              <option value="auto">Dynamic</option>
+              <option value="clear">Clear</option>
+              <option value="rain">Rain</option>
+              <option value="fog">Mist</option>
+            </select></label
+          >
+          <label>Engine sound<input id="audio" type="checkbox" /></label>
+          <label>Haptics<input id="haptic" type="checkbox" /></label>
+          <p id="hapticNote"></p>
+          <p>Hold brake at a stop to reverse. Manual mode uses an automatic clutch. <a href="credits.html" target="_blank" rel="noopener" style="color:#86efff">Credits &amp; licenses</a></p>
+        </section>
+        <section id="bindings" hidden></section>
+        <button class="action full" id="done">Done</button>
+      </div>
+      <section id="board" hidden>
+        <div id="eventResult" hidden></div>
+        <div class="eventLayout">
+          <div class="routePreview">
+            <div><strong id="routeTitle"></strong><small id="routeLength"></small></div>
+            <canvas
+              id="cityMap"
+              width="600"
+              height="540"
+              aria-label="City street map and scenic route"
+            ></canvas>
+            <select id="destination" aria-label="Fast travel destination">
+              <option value="east">Scenic route</option>
+              <option value=".012">Expressway</option>
+              <option value=".24">Tunnel approach</option>
+              <option value=".445">Mountain pass</option>
+              <option value=".795">Countryside</option>
+            </select>
+            <button id="explore">Fast travel →</button>
+          </div>
+          <div id="eventList"></div>
+        </div>
+        <button id="freeDrive" class="action full">Free roam</button>
+      </section>
+      <section id="paused" class="stack">
+        <p id="result"></p>
+        <button id="resume" class="action full">Resume</button>
+        <button class="settings">Settings</button><button id="restart">Restart session</button
+        ><button id="exit">Track selection</button>
+      </section>
+    </dialog>
+    <script type="module" src="main.js"></script>
+  </body>
+</html>
