@@ -1,3 +1,4 @@
+import { contactShadows } from './contact.js'
 import { bodyDamage } from './deformation.js'
 import { roadCar, opponents } from './garage.js'
 import { Optics } from './optics.js'
@@ -52,7 +53,6 @@ async function traffic(sim, scene) {
     light = basic(0xedffff)
   const colors = [0xed3442, 0xffb42e, 0x13c6b2, 0x2649ed, 0xe5e9f0, 0x393749, 0x555368]
   const mat = colors.map((color) => new T.MeshPhongMaterial({ color }))
-  const disk = basic(0x141521)
   sim.cars.forEach((car, i) => {
     const g = new T.Group()
     scene.add(g)
@@ -66,7 +66,6 @@ async function traffic(sim, scene) {
     const b = (m, x, y, z, w, h, d) => mesh(g, box, m, x, y, z).scale.set(w, h, d)
     const f = sim.race,
       paint = mat[i % 7]
-    b(disk, 0, 0.046, 0, 1.92, 0.01, 4.2)
     for (const s of [-1, 1]) {
       for (const j of [-1, 1])
         mesh(g, tire, black, s * 0.824, 0.34, j * (f ? 1.72 : 1.31)).rotation.z = Math.PI / 2
@@ -128,15 +127,79 @@ async function traffic(sim, scene) {
       const high = !c.hidden && make && dist < (sim.race ? 115 : 58)
       if (make) {
         const model = detailed[i]
-        if (high) model.deform(c.damage)
+        if (high) {
+          model.deform(c.damage)
+          model.lamps(p.headlights, !sim.race && c.braking, c.damage)
+        }
         model.visible = high
-        model.position.set(c.x, c.y || 0, c.z)
+        model.position.set(c.x, (c.y || 0) - 0.022, c.z)
         model.rotation.set(Math.atan(c.grade || 0), -c.yaw, 0, 'YXZ')
       }
       g.visible = !c.hidden && !high && dist < 205
       g.position.set(c.x, c.y || 0, c.z)
       g.rotation.set(Math.atan(c.grade || 0), -c.yaw, 0, 'YXZ')
     })
+}
+// Use a fixed pool for short trails of mist behind the nearest moving cars.
+// Emissions follow distance travelled, even with a variable render rate.
+function trafficSpray(scene, glow, sim) {
+  const mist = new T.InstancedMesh(
+    new T.PlaneGeometry(),
+    new T.MeshBasicMaterial({
+      map: glow,
+      color: 0xcad8e3,
+      transparent: true,
+      depthWrite: false,
+    }),
+    96,
+  )
+  mist.frustumCulled = false
+  mist.instanceMatrix.setUsage(T.DynamicDrawUsage)
+  mist.count = 0
+  scene.add(mist)
+  const drops = Array.from({ length: mist.instanceMatrix.count }, () => ({ age: 1 }))
+  const last = new Map(),
+    pose = new T.Object3D()
+  let slot = 0
+  return (camera, dt, reset) => {
+    const wet = sim.tunnel ? 0 : sim.climate.wet
+    if (reset || wet < 0.12) {
+      if (mist.count) for (const d of drops) d.age = 1
+      last.clear()
+      mist.count = 0
+      return
+    }
+    for (const c of sim.cars) {
+      if (c.hidden || c.speed < 8 || (c.x - sim.p.x) ** 2 + (c.z - sim.p.z) ** 2 > 60 ** 2) continue
+      const prev = last.get(c)
+      if (prev && (prev.x - c.x) ** 2 + (prev.z - c.z) ** 2 < 1.44) continue
+      const loc = prev || {}
+      loc.x = c.x
+      loc.z = c.z
+      last.set(c, loc)
+      for (const side of [-1, 1]) {
+        const d = drops[slot++ % drops.length]
+        d.x = c.x - 2.1 * sin(c.yaw) + side * 0.8 * cos(c.yaw)
+        d.z = c.z + 2.1 * cos(c.yaw) + side * 0.8 * sin(c.yaw)
+        d.y = (c.y || 0) - 2.1 * (c.grade || 0) + 0.16
+        d.age = 0
+        d.size = Math.min(1.4, c.speed / 30)
+      }
+    }
+    mist.count = 0
+    mist.material.opacity = 0.24 * wet
+    pose.quaternion.copy(camera.quaternion)
+    for (const d of drops) {
+      if (d.age >= 1) continue
+      const size = d.size * (1 - d.age * d.age)
+      pose.scale.set(size * (1.25 + d.age), size * (0.63 + 1.3 * d.age), 1)
+      pose.position.set(d.x, d.y + d.age * d.size * 0.62, d.z)
+      pose.updateMatrix()
+      mist.setMatrixAt(mist.count++, pose.matrix)
+      d.age += dt * 3.6
+    }
+    mist.instanceMatrix.needsUpdate = true
+  }
 }
 function tireEffects(scene, glow, rnd) {
   const marks = new T.InstancedMesh(
@@ -186,7 +249,7 @@ function tireEffects(scene, glow, rnd) {
         (w) =>
           new T.Vector3(
             p.x - sin(p.yaw) * w.mountZ + w.x * cos(p.yaw),
-            (p.y || 0) - w.mountZ * (p.grade || 0) + 0.044 + w.road,
+            (p.y || 0) - w.mountZ * (p.grade || 0) + w.x * (p.bank || 0) + 0.044 + w.road,
             p.z + cos(p.yaw) * w.mountZ + w.x * sin(p.yaw),
           ),
       )
@@ -414,9 +477,11 @@ export class World {
     this.particles = collisionParticles(scene)
     scene.add(this.player.group)
     this.player.group.traverse((obj) => {
-      if (obj.isMesh && !obj.material.transparent) obj.castShadow = true
+      if (obj.isMesh && !obj.material.transparent) obj.castShadow = obj.receiveShadow = true
     })
+    this.spray = trafficSpray(scene, glow, sim)
     this.skids = tireEffects(scene, glow, rnd)
+    this.contacts = contactShadows(sim, scene)
     this.cars = await traffic(sim, scene)
     this.leaves = leaves(sim, scene, rnd)
     this.optics = new Optics(scene, this.renderer, sim.track.night)
@@ -465,18 +530,20 @@ export class World {
     this.skids(p, dt, !sim.tunnel && sim.climate.wet > 0.18, this.snap)
     p.headlights = sim.tunnel ? 1 : Math.max(1 - sim.climate.day, sim.climate.rain, sim.climate.fog)
     this.cars(p)
+    this.contacts(p)
     this.leaves(p, dt)
     this.player.update(p, dt)
     const altitude = p.y || 0,
       grade = p.grade || 0
     this.player.group.position.y = altitude
-    this.player.group.rotation.set(Math.atan(grade), -p.yaw, 0, 'YXZ')
+    this.player.group.rotation.set(Math.atan(grade), -p.yaw, p.bank || 0, 'YXZ')
     const s = Math.min(1, abs(p.speed) / 76),
       mode = this.cameraMode
     const chase = mode === 0,
       inside = mode === 3 && !!this.player.cabin,
       hood = mode === 2 || mode === 3
     if (this.snap || hood) this.yaw = p.yaw
+    const snapped = this.snap
     this.snap = false
     const drift = hood ? 0 : Math.atan2(p.side, Math.max(6, p.speed))
     this.yaw += angle(p.yaw + drift * 0.64 - this.yaw) * (1 - Math.exp(-dt * 8.8))
@@ -487,6 +554,8 @@ export class World {
       portrait = w < h
     let dist = (chase ? (sim.race ? 6.68 : 6.19) : 9.27) + (portrait ? 2.23 : 0) + s * 0.85
     const suspension = p.suspension
+    const eyeSide = sim.race ? 0 : -0.347,
+      eyeZ = sim.race ? -0.162 : 0.355
     const y = hood ? (sim.race ? 1.04 : 1.08) : chase ? (sim.race ? 2.08 : 1.94) : 4.47
     if (hood) dist = sim.race ? -0.97 : -0.88
     if (!sim.race && !hood) {
@@ -526,8 +595,7 @@ export class World {
         (this.kick || 0) * 0.021 * Math.sin((this.hitTime || 0) * 37),
     )
     if (inside) {
-      const side = sim.race ? 0 : -0.347
-      const eyeZ = sim.race ? -0.162 : 0.355
+      const side = eyeSide
       const lean = clamp(-p.ay * 0.0016, -0.028, 0.028)
       camera.position.addScaledVector(new T.Vector3(dx, 0, dz), dist - eyeZ)
       camera.position.x += (side + lean) * cos(yaw)
@@ -542,10 +610,29 @@ export class World {
       )
       camera.fov = (portrait ? 91 : sim.race ? 78 : 72) + s * 4
     }
-    camera.position.y += altitude - dist * grade * cos(yaw - p.yaw)
-    if (grade) camera.rotateX(Math.atan(grade) * cos(yaw - p.yaw))
+    // Project the road slope onto the camera axes, including when the car
+    // slides across a hill or the player orbits the chase camera.
+    if (sim.mile) {
+      const a = yaw - sim.mile.yaw,
+        slope = sim.mile.grade
+      const along = slope * cos(a),
+        across = -slope * sin(a)
+      camera.position.y += altitude - (inside ? eyeZ : dist) * along
+      if (inside) camera.position.y += eyeSide * across
+      camera.rotateX(Math.atan(along))
+      camera.rotateZ(Math.atan(across) * (hood ? 1 : 0.3))
+    }
+    const motion = suspension.motion
+    const strength =
+      (this.roadMotion ?? 1) *
+      Math.min(1, Math.hypot(p.speed, p.side) / 5) *
+      (hood ? 1 : chase ? 0.84 : 0.66)
+    camera.position.y += motion.lift * strength
+    camera.rotateX(motion.pitch * strength)
+    camera.rotateZ(motion.roll * strength)
     camera.updateProjectionMatrix()
     this.renderer.shadowMap.enabled = this.level !== 'low' && this.scale > 0.64 && sim.climate.day > 0.08
+    this.spray(camera, dt, snapped)
     this.wind(dt, camera)
     this.player.cabin?.draw(renderer, this.scene, this.player.group, sim, inside, this.level)
     this.optics.draw(

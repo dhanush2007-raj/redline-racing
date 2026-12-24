@@ -2,7 +2,7 @@ import { cockpit } from './cockpit.js'
 import * as T from './vendor/three.module.min.js'
 import { GLTFLoader } from './vendor/GLTFLoader.js'
 import { MeshoptDecoder } from './vendor/meshopt_decoder.module.js'
-import { decal, texture, mesh, basic } from './vehicles.js'
+import { decal, mesh, basic } from './vehicles.js'
 import { bodyDamage } from './deformation.js'
 
 function pose(node, matrix) {
@@ -51,6 +51,12 @@ function halo(group, map, x, y, z, size, color) {
   return sprite
 }
 
+const tailPositions = [
+  [0.286, 2.17],
+  [0.393, 2.149],
+  [0.487, 2.12],
+  [0.578, 2.087],
+]
 export async function roadCar(f1, night, glow) {
   const { scene } = await new GLTFLoader()
     .setMeshoptDecoder(MeshoptDecoder)
@@ -70,11 +76,11 @@ export async function roadCar(f1, night, glow) {
         spin = new T.Group()
       group.add(hub)
       hub.add(spin)
-      hub.position.set(side * (f1 ? 0.788 : 0.793), r + 0.018, f1 ? end * 1.7 : end < 0 ? -1.303 : 1.242)
+      hub.position.set(side * (f1 ? 0.788 : 0.793), r - 0.004, f1 ? end * 1.7 : end < 0 ? -1.303 : 1.242)
       wheels.push({ hub, spin, end, side })
     }
   scene.updateMatrixWorld(true)
-  const orient = new T.Matrix4().makeRotationY(Math.PI).setPosition(0, f1 ? 0.054 : 0.012, 0)
+  const orient = new T.Matrix4().makeRotationY(Math.PI).setPosition(0, f1 ? 0.032 : -0.01, 0)
   const paint = new T.MeshPhysicalMaterial({
     color: 0xe4eaf1,
     metalness: 0.49,
@@ -244,12 +250,7 @@ export async function roadCar(f1, night, glow) {
     )
     plate.rotation.x = -0.085
     for (const side of [-1, 1]) {
-      for (const [x, z] of [
-        [0.286, 2.17],
-        [0.393, 2.149],
-        [0.487, 2.12],
-        [0.578, 2.087],
-      ]) {
+      for (const [x, z] of tailPositions) {
         const ring = mesh(
           body,
           new T.TorusGeometry(0.038, 0.006, 9, 40),
@@ -286,20 +287,6 @@ export async function roadCar(f1, night, glow) {
       }
     }
   }
-  const footprint = texture(256, 512, (c) => {
-    c.filter = 'blur(16px)'
-    c.fillStyle = '#000'
-    c.fillRect(31, 40, 194, 432)
-  })
-  const shadow = mesh(
-    group,
-    new T.PlaneGeometry(2.94, f1 ? 6.83 : 5.8),
-    new T.MeshBasicMaterial({ map: footprint, depthWrite: false, transparent: true, opacity: 0.94 }),
-    0,
-    0.049,
-    0,
-  )
-  shadow.rotation.x = -Math.PI / 2
   const deform = bodyDamage(body)
   return {
     group,
@@ -313,7 +300,7 @@ export async function roadCar(f1, night, glow) {
       wheels.forEach(({ hub, spin, side }, i) => {
         const w = suspension.wheels[i]
         spin.rotation.x = w.spin
-        hub.position.y = r + 0.018 + w.height
+        hub.position.y = r - 0.004 + w.height
         hub.position.x = side * ((f1 ? 0.788 : 0.793) - 0.084 * w.damage)
         hub.rotation.set(0, -w.steer, side * (w.compression * 0.39 + w.damage * 0.17), 'YXZ')
       })
@@ -330,7 +317,7 @@ export async function roadCar(f1, night, glow) {
             (1 - p.damage.rear * 0.9) *
             (p.braking ? 0.98 : 0.52) *
             (0.42 + 0.58 * p.headlights) *
-            (l.isSprite ? 1 : 0.13 + 0.52 * p.headlights)),
+            (l.isSprite ? 1 : 0.05 + 0.2 * p.headlights)),
       )
       brakes.forEach((m) => (m.emissiveIntensity = p.braking ? 3.5 * (1 - p.damage.rear) : 0))
     },
@@ -356,19 +343,42 @@ export async function opponents(f1) {
   const carbon = new T.MeshStandardMaterial({ color: 0x17181d, metalness: 0.23, roughness: 0.58 })
   const glass = new T.MeshStandardMaterial({ color: 0x060a13, metalness: 0.66, roughness: 0.12 })
   const metal = new T.MeshStandardMaterial({ color: 0x89898b, metalness: 0.73, roughness: 0.26 })
+  // Add the eight exposed lenses to the low-detail coupe as one shared
+  // geometry. Its vertices can dent with the rest of the rear panel.
+  const lenses = new T.BufferGeometry()
+  if (!f1) {
+    const vertices = []
+    for (const side of [-1, 1])
+      for (const [x, z] of tailPositions) {
+        const disk = new T.CircleGeometry(0.04, 10).toNonIndexed()
+        disk.rotateY(side * 0.25).translate(side * x, 0.844, z + 0.016)
+        vertices.push(...disk.attributes.position.array)
+      }
+    lenses.setAttribute('position', new T.Float32BufferAttribute(vertices, 3))
+  }
   const red = basic(0xff2317),
     light = basic(0xf7ffff)
   return (color) => {
     const group = new T.Group()
     const paint = new T.MeshStandardMaterial({ color, roughness: 0.26, metalness: 0.44 })
-    const palette = [paint, carbon, glass, red, metal, light]
+    const tail = red.clone()
+    const palette = [paint, carbon, glass, tail, metal, light]
+    group.lamps = (dark, braking, damage) => {
+      const intensity = (1 - (damage?.rear || 0)) * (braking ? 4.8 : 0.52 + dark * 1.8)
+      tail.color.setRGB(intensity, 0.013 * intensity, 0.006 * intensity)
+      light.color.setScalar(0.78 + dark * 2.4)
+    }
     geometry.forEach((g, i) => {
-      if (g.index.count) mesh(group, g, palette[i]).castShadow = true
+      if (g.index.count) {
+        const part = mesh(group, g, palette[i])
+        part.castShadow = part.receiveShadow = true
+      }
     })
     if (f1) {
+      mesh(group, new T.BoxGeometry(0.108, 0.134, 0.018), tail, 0, 0.41, 2.467)
       mesh(group, new T.SphereGeometry(0.135, 12, 9), paint, 0, 0.814, -0.16)
       mesh(group, new T.BoxGeometry(1.13, 0.069, 0.04), paint, 0, 1.01, 2.383)
-    }
+    } else mesh(group, lenses, tail)
     return group
   }
 }

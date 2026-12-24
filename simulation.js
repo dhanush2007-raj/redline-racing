@@ -24,6 +24,7 @@ export const tracks = [
   model: i >= 2 ? 'Red Bull F1' : 'Toyota Supra MK4',
 }))
 export const LAPS = 3
+export const DEFAULT_SENSITIVITY = 65
 export function random(seed) {
   return () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296
 }
@@ -362,14 +363,22 @@ export class Simulation {
       grip * (1 - (this.tunnel ? 0 : this.climate.wet * 0.115)) * (this.track.id === 'tokyo' ? 0.94 : 1)
     const g = mu * (9.81 + down)
     const demand = +!!input.right - +!!input.left,
-      sensitivity = settings.sens / 50
+      sensitivity = clamp((settings.sens ?? DEFAULT_SENSITIVITY) / 50, 0.4, 2)
     const beta = Math.atan2(v, Math.max(speed, 4))
     // Filter digital directions, but allow a faster change of lock when catching a slide.
     const maxLock = Math.min(0.64, (this.race ? 0.52 : 0.58) / (1 + speed ** 2 / (this.race ? 158 : 96)))
     const counter = clamp((abs(beta) - 0.055) * 4, 0, 1) * (u > 4 ? 1 : 0)
     const assist = clamp(beta * 0.74, -0.43, 0.43) * counter * (1 - p.hand * 0.76)
-    const steering = clamp(demand * maxLock * (0.48 + 0.52 * sensitivity) + assist, -0.64, 0.64)
-    p.steer = ease(p.steer, steering, (demand ? 5.1 + 2 * sensitivity : 10.5) + counter * 6)
+    // Keep short taps usable at speed. A reversal crosses centre sooner
+    // without jumping directly from full left lock to full right lock.
+    const fast = clamp((speed - 22) / 32, 0, 1)
+    // Preserve the parking turning circle and ramp in the extra lock as the car pulls away.
+    const rolling = clamp((speed - 3) / 7, 0, 1)
+    const gain = 1 + (sensitivity - 1) * (0.52 - 0.24 * fast) * rolling
+    const steering = clamp(demand * maxLock * gain + assist, -0.64, 0.64)
+    const reversing = demand * p.steer < 0
+    const response = demand ? 5.45 + 2.65 * sensitivity + (reversing ? 3 : 0) - 0.7 * fast : 12.5
+    p.steer = ease(p.steer, steering, response + counter * 6)
     // Resolve longitudinal and lateral forces at each loaded contact patch.
     // The rear differential can redistribute torque up to the available grip.
     const engine = (((power / mass) * 3.6) / limit) * (0.91 + 0.28 * sin(Math.min(1, ratio) * Math.PI))
@@ -458,6 +467,7 @@ export class Simulation {
     this.others(dt)
     this.atWall = false
     this.boundaries()
+    this.locate()
     this.blocked =
       p.throttle > 0.25 && hypot(p.speed, p.side) < (this.blocked > 0.4 ? 2.5 : 0.85)
         ? this.atWall
@@ -602,6 +612,9 @@ export class Simulation {
     this.mile = this.city.outside(p.x, p.z) ? r.nearest(p.x, p.z) : null
     p.y = this.mile?.y || 0
     p.grade = this.mile ? this.mile.grade * cos(p.yaw - this.mile.yaw) : 0
+    p.bank = this.mile
+      ? -Math.atan((this.mile.grade * sin(p.yaw - this.mile.yaw)) / hypot(1, p.grade))
+      : 0
     this.tunnel = !!this.mile && r.tunnel(this.mile.s)
   }
   boundaries() {
@@ -629,6 +642,7 @@ export class Simulation {
     const offset = this.race ? this.road.nearest(p.x, p.z).offset : 0
     for (const c of this.cars) {
       if (c.hidden) continue
+      const incomingSpeed = c.speed
       c.contact = Math.max(0, (c.contact || 0) - dt)
       if (this.race) {
         let target = 82 * c.skill
@@ -668,6 +682,7 @@ export class Simulation {
         c.speed += clamp(target - c.speed, -9 * dt, 3 * dt)
         c.follow(c, dt)
       }
+      c.braking = incomingSpeed - c.speed > dt * 1.5 || c.contact > 0
       if (c.ox !== undefined) {
         const recovery = c.contact ? 1 : Math.exp(-dt * 1.5)
         c.ox = clamp((c.ox + c.vx * dt) * recovery, -4, 4)

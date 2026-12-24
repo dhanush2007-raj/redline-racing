@@ -4,7 +4,7 @@ Redline is a 3D racing game for desktop and mobile browsers. Explore Tokyo and M
 
 ## How to play
 
-Choose a track and press **Drive**. On mobile, use the on-screen controls.
+Choose a track and press **Drive**. On mobile, use the on-screen controls. Adjust steering sensitivity and road camera motion in **Settings → Driving**.
 
 | Key | Action |
 | --- | --- |

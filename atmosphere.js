@@ -111,9 +111,9 @@ export function atmosphere(scene, sim, rand) {
       inside * 0.0018
     hemi.color.set(0x9abbff).lerp(color.set(0xfffbfa), day)
     hemi.groundColor.set(0x564e8e).lerp(color.set(0x998677), day)
-    hemi.intensity = 1.18 + 0.85 * day - 0.28 * gray - 0.39 * inside
+    hemi.intensity = 1.18 + 0.54 * day - 0.28 * gray - 0.39 * inside
     sun.color.set(0x93bff7).lerp(color.set(0xfff0df), day).lerp(color.set(0xffaf6b), dusk)
-    sun.intensity = (1.08 + 1.36 * day) * (1 - 0.77 * gray) * (1 - 0.82 * inside)
+    sun.intensity = (1.08 + 1.94 * day) * (1 - 0.77 * gray) * (1 - 0.82 * inside)
     sun.target.position.set(p.x, p.y || 0, p.z)
     sun.position.copy(direction).multiplyScalar(65)
     sun.position.y = Math.max(19, sun.position.y)

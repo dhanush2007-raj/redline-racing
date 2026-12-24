@@ -43,6 +43,7 @@ function batch(group, g, mat, cast = false) {
       m.setColorAt(i, c)
     })
     m.castShadow = cast
+    m.receiveShadow = !!mat.isMeshLambertMaterial
     group.add(m)
   }
   return add
@@ -82,7 +83,7 @@ export function landscape(scene, sim, asphalt, glow) {
   })
   grassMap.wrapT = grassMap.wrapS = T.RepeatWrapping
   const field = new T.MeshLambertMaterial({ map: grassMap, side: T.DoubleSide })
-  const rock = new T.MeshLambertMaterial({ map: asphalt.map, color: 0x928470, side: T.DoubleSide })
+  const rock = new T.MeshLambertMaterial({ map: asphalt.map, color: 0xc8c0ae, side: T.DoubleSide })
   const pine = new T.TextureLoader().load('assets/trees.webp')
   pine.colorSpace = T.SRGBColorSpace
   pine.offset.x = 0.681
@@ -184,6 +185,11 @@ export function landscape(scene, sim, asphalt, glow) {
   const chunk = 112
   const range = (p) =>
     Math.max(0, Math.min(1, (p.s / r.length - 0.22) * 30, (0.69 - p.s / r.length) * 30))
+  // Vary the silhouette and the cut face independently. Sample by distance
+  // along the road so both ends of adjoining terrain sections match.
+  const ridge = (p, phase) =>
+    sin(0.049 * p.s + phase) + 0.48 * sin(0.14 * p.s - phase) + 0.23 * cos(0.39 * p.s + 2 * phase)
+  const ledge = (p) => -1.8 + (15.3 + 4.5 * sin(p.s * 0.013 + 1) + 2.9 * ridge(p, 1)) * range(p)
   for (let start = 0; start < r.path.length - 1; start += chunk) {
     const group = new T.Group(),
       pts = r.path.slice(start, start + chunk + 1)
@@ -191,9 +197,13 @@ export function landscape(scene, sim, asphalt, glow) {
     scene.add(group)
     const coastal = city.coast && (pts[0].s / r.length < 0.215 || pts[0].s / r.length > 0.73)
     const add = batch(group, box, solid, true),
+      paint = batch(group, box, solid),
       light = batch(group, box, bright),
-      tree = batch(group, billboard, coastal ? palms : trees, true),
+      plant = batch(group, billboard, coastal ? palms : trees, true),
       shine = batch(group, billboard, flare)
+    const tree = (p, ...params) => {
+      if (city.clearForTree(p.x, p.z)) plant(p, ...params)
+    }
     if (pts[0].s / r.length > 0.68 && pts[0].s / r.length < 0.935) {
       for (const side of [-1, 1]) {
         const q = r.at(pts[0].s + 155, side * 68)
@@ -250,9 +260,9 @@ export function landscape(scene, sim, asphalt, glow) {
         [
           [side * 9.8, -0.035],
           [side * 16, -0.18],
-          [side * 29, (p) => -1.8 + (10.8 + hill(p) * 9) * ramp(p)],
-          [side * 50, (p) => -5 + (29 + hill(p) * 16) * ramp(p)],
-          [side * 87, (p) => -13 + (50 + hill(p) * 34) * ramp(p)],
+          [side * 29, side === 1 ? ledge : -1.8],
+          [side * 50, (p) => -5 + (29 + hill(p) * 16 + 6.2 * ridge(p, 2.8)) * ramp(p)],
+          [side * 87, (p) => -13 + (50 + hill(p) * 34 + 9 * ridge(p, 4.5)) * ramp(p)],
         ],
         rise ? rock : field,
         rise ? 30 / (city.X + 10) : 8,
@@ -307,9 +317,9 @@ export function landscape(scene, sim, asphalt, glow) {
       if (s < 11 || s > r.length - 11) continue
       for (const side of [-1, 1]) {
         const at = (x) => r.at(s, side * x)
-        light(at(0.115), 0.016, 0.105, 0.014, 3.12, 0xffb23e)
-        light(at(9), 0.016, 0.155, 0.015, 3.23, 0xf3f0e6)
-        if (i % 3 === 0) light(at(4.45), 0.018, 0.15, 0.015, 3.6, 0xfff9e3)
+        paint(at(0.115), 0.016, 0.105, 0.014, 3.12, 0xffb23e)
+        paint(at(9), 0.016, 0.155, 0.015, 3.23, 0xf3f0e6)
+        if (i % 3 === 0) paint(at(4.45), 0.018, 0.15, 0.015, 3.6, 0xfff9e3)
         if (i % 5 === 0) light(at(9.8), 0.7, 0.21, 0.14, 0.24, side < 0 ? 0xff4924 : 0xffefbf)
         if (inside) {
           light(at(9.89), 1.36, 0.15, 0.14, 3.15, 0xe4933c)
@@ -346,6 +356,10 @@ export function landscape(scene, sim, asphalt, glow) {
               rand() > 0.5 ? 0xc8ddbb : 0xa4b99c,
             )
         }
+        if (side === 1 && range(q) > 0.4 && sin(i * 17.17) > 0.06) {
+          const h = 9 + 4 * sin(i * 8.9)
+          tree({ ...at(29), yaw: q.yaw + side * 1.4 }, ledge(q) + h * 0.42, h * 0.86, h, 1, 0x97b185)
+        }
         if (t > 0.715 && t < 0.97) {
           const h = 13 + 7 * sin(i * 19 + side)
           tree({ ...at(106 + sin(i * 7) * 4), yaw: q.yaw + side * 1.3 }, h * 0.42 + 2, h, h, 1, 0x8caa6c)
@@ -365,8 +379,9 @@ export function landscape(scene, sim, asphalt, glow) {
       }
     }
     add.finish()
+    paint.finish()
     light.finish()
-    tree.finish()
+    plant.finish()
     shine.finish()
   }
   for (const [index, t] of [0.016, 0.242, 0.345, 0.728, 0.948].entries()) {

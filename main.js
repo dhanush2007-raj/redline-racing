@@ -2,7 +2,7 @@ import { Lite } from './lite.js'
 import { scoreText, medals } from './challenges.js'
 import { PowertrainAudio } from './audio.js'
 const audio = new PowertrainAudio()
-import { tracks, Simulation, LAPS, clamp, angle } from './simulation.js'
+import { tracks, Simulation, LAPS, clamp, angle, DEFAULT_SENSITIVITY } from './simulation.js'
 const $ = (id) => document.getElementById(id)
 const paths = {
   trophy: 'M6 3h12v5c0 4-3 7-6 7s-6-3-6-7z M6 5H2q0 7 5 7 M18 5h4q0 7-5 7 M12 15v5 M7 21h10',
@@ -56,7 +56,8 @@ const names = [
 let settings = {
   trans: 'auto',
   quality: 'auto',
-  sens: 50,
+  sens: DEFAULT_SENSITIVITY,
+  roadMotion: 100,
   daytime: 'auto',
   weather: 'auto',
   haptic: true,
@@ -64,8 +65,11 @@ let settings = {
   keys: { ...defaults },
 }
 try {
-  Object.assign(settings, JSON.parse(localStorage.redline1 || '{}'))
+  const saved = JSON.parse(localStorage.redline1 || '{}')
+  if (!saved.steeringVersion && saved.sens === 50) delete saved.sens
+  Object.assign(settings, saved)
 } catch {}
+settings.steeringVersion = 2
 if (!settings.keys.events) {
   const used = Object.values(settings.keys)
   settings.keys.events = [
@@ -100,6 +104,8 @@ function save() {
   $('sound').innerHTML = icon(settings.audio ? 'sound' : 'mute')
   $('sound').setAttribute('aria-label', settings.audio ? 'Mute audio' : 'Enable audio')
   $('percent').value = settings.sens + '%'
+  $('motionPercent').value = settings.roadMotion + '%'
+  if (view) view.roadMotion = settings.roadMotion / 100
   $('touch').children[1].hidden = settings.trans !== 'manual'
   view?.quality(settings.quality)
 }
@@ -179,19 +185,28 @@ document.querySelectorAll('.settings').forEach(
       dialog('Settings', true)
       bindings()
       tab(false)
-      for (const k of ['sens', 'trans', 'quality', 'daytime', 'weather', 'audio', 'haptic']) {
+      for (const k of [
+        'sens',
+        'roadMotion',
+        'trans',
+        'quality',
+        'daytime',
+        'weather',
+        'audio',
+        'haptic',
+      ]) {
         const c = $(k),
           check = c.type === 'checkbox'
         c[check ? 'checked' : 'value'] = settings[k]
         c.oninput = () => {
-          settings[k] = check ? c.checked : k === 'sens' ? +c.value : c.value
+          settings[k] = check ? c.checked : c.type === 'range' ? +c.value : c.value
           save()
           if (k === 'haptic') buzz(50)
         }
       }
       $('hapticNote').textContent =
         navigator.vibrate || actuator()
-          ? 'Vibration on impacts, curbs, gear changes and skids.'
+          ? 'Vibration on bumps, impacts, curbs, gear changes and skids.'
           : 'No vibration device detected. Try a compatible gamepad or phone.'
     }),
 )
@@ -367,6 +382,7 @@ async function launch() {
         view = new Lite($('view'))
       }
     }
+    view.roadMotion = settings.roadMotion / 100
     sim = new Simulation(tracks[selected])
     sim.climate.tick(0, settings)
     $('events').hidden = sim.race
@@ -764,6 +780,7 @@ function renderGame(dt) {
   view = new Lite(next)
   view.build(sim, settings.quality)
   view.cameraMode = previous.cameraMode
+  view.roadMotion = previous.roadMotion
   view.render(0)
   console.warn('Graphics interrupted. Continuing in Canvas mode.')
   previous.clear()
@@ -783,13 +800,14 @@ function frame(now) {
     buzz(18)
     prevGear = sim.p.gear
   }
+  const bump = sim.p.suspension.wheels.some((w) => Math.abs(w.bump) > 0.009 && w.load > 0)
   const curb = sim.p.suspension.wheels.some((w) => w.curb && w.load > 0)
   if (
-    (sim.p.slip > 0.24 || ((sim.offroad || curb) && Math.abs(sim.p.speed) > 3)) &&
+    (sim.p.slip > 0.24 || ((sim.offroad || curb || bump) && Math.abs(sim.p.speed) > 3)) &&
     now - lastBuzz > (curb ? 115 : 190) &&
     sim.cooldown <= 0
   ) {
-    buzz(curb ? 17 : 26)
+    buzz(curb ? 17 : bump ? 12 : 26)
     lastBuzz = now
   }
   renderGame(dt)

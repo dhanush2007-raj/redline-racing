@@ -116,20 +116,6 @@ export function vehicle(f1, env, glow, night) {
     bar.position.lerpVectors(u, v, 0.5)
     bar.quaternion.setFromUnitVectors(new T.Vector3(0, 1, 0), d.normalize())
   }
-  const shadow = texture(128, 256, (c) => {
-    c.filter = 'blur(9px)'
-    c.fillStyle = '#000'
-    c.fillRect(12, 15, 104, 227)
-  })
-  const foot = mesh(
-    group,
-    new T.PlaneGeometry(2.75, f1 ? 6.7 : 5.75),
-    new T.MeshBasicMaterial({ map: shadow, transparent: true, opacity: 0.86, depthWrite: false }),
-    0,
-    0.055,
-    0,
-  )
-  foot.rotation.x = -Math.PI / 2
   let wheels = [],
     lights = []
   function glowAt(x, y, z, size, col) {

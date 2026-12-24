@@ -246,9 +246,9 @@ export function environment(scene, sim, glow) {
   scene.add(sun)
   sun.castShadow = true
   sun.shadow.mapSize.set(1024, 1024)
-  Object.assign(sun.shadow.camera, { left: -42, right: 42, bottom: -42, top: 42, near: 0.5, far: 175 })
-  sun.shadow.normalBias = 0.04
-  sun.shadow.bias = -0.0003
+  Object.assign(sun.shadow.camera, { left: -32, right: 32, bottom: -32, top: 32, near: 0.5, far: 175 })
+  sun.shadow.normalBias = 0.018
+  sun.shadow.bias = -0.00018
   scene.add(sun.target)
   const rim = new T.DirectionalLight(night ? 0xff448e : 0xb6dcff, night ? 1.06 : 0.58)
   rim.position.set(-28, 6, 15)
@@ -286,6 +286,7 @@ export function environment(scene, sim, glow) {
     plane.rotation.x = -PI / 2
     plane.receiveShadow = true
   }
+  const seaLight = { value: new T.Vector3() }
   const type = miami ? 'palm' : race ? 'pine' : 'cherry'
   const leafMap = loadMap('trees')
   const [from, to] = type === 'palm' ? [0.375, 0.675] : type === 'pine' ? [0.681, 1] : [0, 0.372]
@@ -319,6 +320,10 @@ export function environment(scene, sim, glow) {
         )
   }
   function tree(x, z, h) {
+    if (sim.city) {
+      const q = sim.city.world(x, z)
+      if (!sim.city.clearForTree(q.x, q.z)) return
+    }
     for (const a of [0])
       batch.add(
         'tree',
@@ -398,6 +403,7 @@ export function environment(scene, sim, glow) {
       const water = new T.MeshBasicMaterial({ color: 0x325775 })
       water.onBeforeCompile = (s) => {
         s.uniforms.t = wind
+        s.uniforms.seaLight = seaLight
         s.vertexShader =
           'varying vec3 seaPos;\n' +
           s.vertexShader.replace(
@@ -405,16 +411,24 @@ export function environment(scene, sim, glow) {
             '#include <begin_vertex>\n seaPos=(modelMatrix*vec4(position,1.)).xyz;',
           )
         s.fragmentShader =
-          'uniform float t; varying vec3 seaPos;\n' +
+          'uniform float t; uniform vec3 seaLight; varying vec3 seaPos;\n' +
           s.fragmentShader.replace(
             '#include <opaque_fragment>',
             `
         vec2 q=seaPos.xz;
         float dist=length(q-cameraPosition.xz);
         float wave=sin(q.x*1.8+sin(q.y*.83+t*.75)*1.55+t)*.45+sin(q.y*3.6+sin(q.x*2.+t))*.25+sin(q.x*4.+q.y*4.+t)*.15;
-        float ripples=.5+.46*wave*exp(-dist*.019);
-        outgoingLight=mix(vec3(.024,.088,.173),vec3(.37,.245,.273),ripples);
-        outgoingLight+=vec3(.4,.23,.15)*(1.-exp(-dist*.005));
+        float daylight=seaLight.x, dusk=seaLight.y;
+        vec3 viewDir=normalize(cameraPosition-seaPos);
+        float ripples=wave*exp(-dist*.018);
+        float fresnel=pow(1.-clamp(viewDir.y+ripples*.13,0.,1.),5.);
+        vec3 deep=mix(vec3(.002,.006,.024),vec3(.009,.19,.23),daylight);
+        vec3 sky=mix(vec3(.013,.021,.07),vec3(.13,.39,.58),daylight);
+        sky=mix(sky,vec3(.48,.245,.23),dusk);
+        outgoingLight=mix(deep,sky,fresnel*.86)*(.89+.52*ripples);
+        float glint=pow(max(0.,dot(viewDir,normalize(vec3(-1.,.12,.47)))),32.);
+        outgoingLight+=vec3(1.,.44,.16)*glint*dusk*(.37+1.1*max(0.,ripples));
+        outgoingLight*=1.-seaLight.z*.43;
         #include <opaque_fragment>
        `,
           )
@@ -527,9 +541,20 @@ export function environment(scene, sim, glow) {
             const ang = (axis ? -PI / 2 : 0) + (s > 0 ? PI : 0)
             for (let k = 20; k < step - 12; k += 33) {
               lamp(...pos(10.35 * s, mid - step / 2 + k), ang)
-              tree(...pos(11.55 * s, mid - step / 2 + k + 9), miami ? 11 + rand() * 5 : 6 + rand() * 3)
+              tree(
+                ...pos(12 * s, mid - step / 2 + Math.min(k + 9, step - 16)),
+                miami ? 11 + rand() * 5 : 6 + rand() * 3,
+              )
             }
             if (s === Math.sign(i) && Math.abs(i) === 3) {
+              // Support the outer line of palms with a continuous sea wall.
+              if (miami) {
+                const [x, z] = pos(12.3 * s, mid)
+                const entry = !axis && [-2, -1, 0, 1].includes(j)
+                const trim = entry ? 12 : 0
+                const shift = entry ? (j === -2 || j === 0 ? -6 : 6) : 0
+                box(0xbcb3a2, x, -0.76, z + shift, axis ? step : 5, 1.55, axis ? 5 : step - trim)
+              }
               // Keep both entrances to each outer road open.
               if (!axis && Math.abs(i) === 3 && [-2, -1, 0, 1].includes(j)) {
                 const shift = j === -2 || j === 0 ? -5.1 : 5.1
@@ -779,6 +804,7 @@ export function environment(scene, sim, glow) {
     terrain?.()
     const light = sim.climate.day
     if (halos) halos.opacity = 1 - 0.84 * light
+    seaLight.value.set(light, sim.climate.dusk, sim.climate.cloud)
     if (miami)
       for (const mat of buildings)
         mat.color.setScalar((0.28 + 0.72 * light) * (1 - sim.climate.cloud * 0.37))

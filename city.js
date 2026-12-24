@@ -137,6 +137,24 @@ export class City {
     this.region = region(this)
     this.lines.push(this.region.path)
     this.street = localRace(this)
+    // Roads are sampled at most 3 m apart. Check both crossing streets and
+    // each connecting route after bending the grid into world coordinates.
+    this.roads = new Map()
+    for (const line of this.lines)
+      for (const p of line) {
+        const key = Math.floor(p.x / 32) * 10000 + Math.floor(p.z / 32)
+        if (!this.roads.has(key)) this.roads.set(key, [])
+        this.roads.get(key).push(p)
+      }
+  }
+  clearForTree(x, z) {
+    const key = Math.floor(x / 32) * 10000 + Math.floor(z / 32)
+    for (let i = -1; i <= 1; i++)
+      for (let j = -1; j <= 1; j++) {
+        const cells = this.roads.get(key + 10000 * i + j)
+        if (cells?.some((q) => (q.x - x) ** 2 + (q.z - z) ** 2 < 11.2 ** 2)) return false
+      }
+    return true
   }
   world(x, z) {
     x += this.f(z)

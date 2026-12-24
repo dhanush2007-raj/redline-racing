@@ -122,10 +122,12 @@ export class Lite {
     )
     c.fillStyle = sky
     c.fillRect(0, 0, w, h)
-    const horizon = h * 0.4,
+    const motion = p.suspension.motion
+    const strength = (this.roadMotion ?? 1) * Math.min(1, Math.hypot(p.speed, p.side) / 5)
+    const horizon = h * (0.4 + motion.pitch * strength),
       f = Math.min(w * 1.15, h * 0.94),
       distance = [7.4, 12, 0, 0][this.cameraMode],
-      height = [2.8, 5, 1.3, 1.07 + p.suspension.heave][this.cameraMode]
+      height = [2.8, 5, 1.3, 1.07 + p.suspension.heave][this.cameraMode] + motion.lift * strength
     const yaw = p.yaw + (rear ? Math.PI : 0),
       sin = Math.sin(yaw),
       cos = Math.cos(yaw)
@@ -280,6 +282,14 @@ export class Lite {
             c.fillStyle = col
             c.fillRect(...args)
           }
+          c.save()
+          c.scale(1.44, 0.31)
+          const shade = c.createRadialGradient(0, 0, 0.26, 0, 0, 1)
+          shade.addColorStop(0, 'rgba(3,4,10,.86)')
+          shade.addColorStop(1, 'rgba(3,4,10,0)')
+          c.fillStyle = shade
+          c.fillRect(-1, -1, 2, 2)
+          c.restore()
           r('#17151c', -1, -0.66, 0.39, 0.66)
           r('#17151c', 0.61, -0.66, 0.39, 0.66)
           if (car.suspension) {

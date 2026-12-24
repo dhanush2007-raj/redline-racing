@@ -1,3 +1,4 @@
+import { pavementData, roadSpan, circuitScale } from './surface.js'
 import * as T from './vendor/three.module.min.js'
 
 // Planar road reflections. The mirror pass sees the same camera reflected through y = 0.
@@ -21,12 +22,52 @@ export function pavement(night, race) {
     metalness: night ? 0.21 : 0.04,
     color: night ? 0x8795a8 : 0xcaced7,
   })
+  const pixels = pavementData(),
+    width = Math.sqrt(pixels.length / 4)
+  const relief = new T.DataTexture(new Uint8Array(pixels.buffer), width, width)
+  relief.wrapS = relief.wrapT = T.RepeatWrapping
+  relief.magFilter = T.LinearFilter
+  relief.minFilter = T.LinearMipmapLinearFilter
+  relief.generateMipmaps = true
+  relief.needsUpdate = true
+  material.addEventListener('dispose', () => relief.dispose())
   material.userData.asphalt = true
   const mirror = { value: null },
     size = { value: new T.Vector2() },
     wet = { value: 0 }
   material.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, { mirror, size, wet })
+    Object.assign(shader.uniforms, {
+      mirror,
+      size,
+      wet,
+      relief: { value: relief },
+      wear: { value: race ? circuitScale : 1 },
+    })
+    shader.vertexShader =
+      'varying vec2 vAsphalt;\n' +
+      shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+      vAsphalt=(modelMatrix*vec4(position,1.)).xz/${roadSpan}.;`,
+      )
+    shader.fragmentShader =
+      'varying vec2 vAsphalt; uniform sampler2D relief; uniform float wear;\n' +
+      shader.fragmentShader
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+      vec4 patchData=texture2D(relief,vAsphalt);
+      float repair=patchData.g*wear;
+      diffuseColor.rgb*=1.-repair*.23;
+      `,
+        )
+        .replace(
+          '#include <normal_fragment_maps>',
+          `#include <normal_fragment_maps>
+      vec2 tilt=(patchData.ba*255.-128.)*(wear/2500.);
+      normal=normalize(normal+mat3(viewMatrix)*vec3(tilt.x,0.,tilt.y));
+    `,
+        )
     shader.fragmentShader =
       'uniform sampler2D mirror; uniform vec2 size; uniform float wet;\n' +
       shader.fragmentShader.replace(
@@ -36,12 +77,12 @@ export function pavement(night, race) {
     vec2 grain=texture2D(normalMap,vNormalMapUv).rg-.5;
     float pools=texture2D(roughnessMap,vRoughnessMapUv*.37).g;
     float falloff=smoothstep(0.,.12,uvRoad.y)*smoothstep(0.,.08,min(uvRoad.x,1.-uvRoad.x));
-    vec2 st=vec2(uvRoad.x,1.-uvRoad.y)+grain*vec2(.015,.16);
+    vec2 st=vec2(uvRoad.x,1.-uvRoad.y)+grain*vec2(.015,.16)+tilt*vec2(.4,1.1);
     vec3 refl=texture2D(mirror,st).rgb*.44;
     refl+=texture2D(mirror,st+vec2(.001,.013)).rgb*.28;
     refl+=texture2D(mirror,st-vec2(.001,.013)).rgb*.28;
     float grazing=pow(1.-abs(dot(normal,normalize(vViewPosition))),3.);
-    outgoingLight+=refl*falloff*wet*(.23+grazing)*clamp(1.47-pools,.35,.96);
+    outgoingLight+=refl*falloff*wet*(1.+.38*repair)*(.23+grazing)*clamp(1.47-pools,.35,.96);
     #include <opaque_fragment>
   `,
       )

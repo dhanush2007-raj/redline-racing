@@ -66,6 +66,7 @@ function instances(parent, geometry, material) {
       group.setMatrixAt(i, m)
       group.setColorAt(i, c)
     })
+    group.receiveShadow = !!material.isMeshLambertMaterial
     parent.add(group)
     return group
   }
@@ -154,7 +155,7 @@ export function district(scene, sim, roadMat, glow, leaves) {
         c = city.at(s, 8.85 * side)
       add(0x484f5c, b.x, 0.43, b.z, 0.3, 0.86, ds + 1.52, yaw)
       add(0x98a6b8, b.x, 0.91, b.z, 0.45, 0.18, ds + 1.6, yaw)
-      lit(i % 5 ? 0xf7f5df : 0xff832f, c.x, 0.012, c.z, 0.16, 0.027, ds + 1, yaw)
+      add(i % 5 ? 0xf7f5df : 0xff832f, c.x, 0.012, c.z, 0.16, 0.027, ds + 1, yaw)
       if (i % 3 === 0) lit(coast ? 0xffdf95 : 0x55caff, b.x, 1.08, b.z, 0.42, 0.16, 0.25, yaw)
       if (i % 12 === 0) {
         add(0x454755, b.x, 4.5, b.z, 0.15, 9, 0.15, yaw)
@@ -182,16 +183,17 @@ export function district(scene, sim, roadMat, glow, leaves) {
     if (s > 10 && s < city.length - 10) {
       for (const n of [-0.12, 0.12]) {
         const q = city.at(s, n)
-        lit(0xf8ab32, q.x, 0.01, q.z, 0.09, 0.021, ds + 0.1, yaw)
+        add(0xf8ab32, q.x, 0.01, q.z, 0.09, 0.021, ds + 0.1, yaw)
       }
       if (i % 3 === 0)
         for (const n of [-4.45, 4.45]) {
           const q = city.at(s, n)
-          lit(0xf7f6eb, q.x, 0.01, q.z, 0.135, 0.021, 3.5, yaw)
+          add(0xf7f6eb, q.x, 0.01, q.z, 0.135, 0.021, 3.5, yaw)
         }
     }
   }
   function foliage(x, y, z, i) {
+    if (!city.clearForTree(x, z)) return
     if (!foliage.trees) foliage.trees = instances(scene, new T.PlaneGeometry(1, 1, 1, 5), leaves)
     foliage.trees(i % 5 ? 0xaa92bd : 0xffb3cc, x, y, z, 1.2 * y, 2 * y, 1)
   }

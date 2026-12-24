@@ -1,6 +1,7 @@
+import { roadHeight, roadSpan } from './surface.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { Simulation, tracks, LAPS, angle } from './simulation.js'
+import { Simulation, tracks, LAPS, angle, DEFAULT_SENSITIVITY } from './simulation.js'
 
 import * as T from './vendor/three.module.min.js'
 import { bodyDamage, crush } from './deformation.js'
@@ -8,7 +9,7 @@ import { damageState, impactAt, accumulate } from './damage.js'
 
 const run = (sim, seconds, actions = {}, trans = 'auto') => {
   const input = { gas: false, brake: false, left: false, right: false, hand: false, ...actions }
-  for (let i = 0; i < seconds * 120; i++) sim.tick(1 / 120, input, { trans, sens: 50 })
+  for (let i = 0; i < seconds * 120; i++) sim.tick(1 / 120, input, { trans, sens: DEFAULT_SENSITIVITY })
 }
 test('automatic acceleration, braking, reverse and reset', () => {
   const s = new Simulation(tracks[0])
@@ -103,7 +104,7 @@ for (const t of tracks.slice(2))
         right: diff > 0.007,
         hand: false,
       }
-      sim.tick(1 / 120, controls, { trans: 'auto', sens: 50 })
+      sim.tick(1 / 120, controls, { trans: 'auto', sens: DEFAULT_SENSITIVITY })
     }
     assert(sim.finished)
     assert(sim.position >= 1 && sim.position <= 6)
@@ -480,4 +481,82 @@ test('weather fronts and daylight follow driving time and support manual overrid
   assert(c.hour === 12 && c.rain === 1 && c.wet > 0.9)
   c.tick(1, { daytime: 'night', weather: 'clear' })
   assert(c.hour === 23 && c.rain === 0 && c.wet > 0.5)
+})
+
+test('street patches wrap smoothly, repeat at the same location and are shallower on circuits', () => {
+  let high = 0,
+    low = 0
+  for (let j = -48; j < 48; j++)
+    for (let i = -48; i < 48; i++) {
+      const x = i * 1.25,
+        z = j * 1.25
+      const value = roadHeight(x, z, false)
+      high = Math.max(high, value)
+      low = Math.min(low, value)
+      assert.equal(value, roadHeight(x + roadSpan, z - roadSpan, false))
+      assert(Math.abs(value) < 0.026)
+      assert(Math.abs(roadHeight(x, z, true)) <= Math.abs(value) * 0.25)
+    }
+  assert(high > 0.009 && low < -0.009)
+  assert(Math.abs(roadHeight(-0.001, 2, false) - roadHeight(0.001, 2, false)) < 0.0001)
+})
+
+for (const track of tracks) {
+  test(track.name + ' suspension responds to uneven pavement, settles at rest and resets', () => {
+    const sim = new Simulation(track)
+    const sus = sim.p.suspension
+    let bounce = 0,
+      tilt = 0
+    for (let i = 0; i < 1600; i++) {
+      const pose = sim.race ? sim.road.at(i * 0.23) : sim.city.pose(0, i * 0.23 - 200, 0)
+      Object.assign(sim.p, pose)
+      sim.locate()
+      sus.sample(sim)
+      sus.integrate(1 / 120, 0, 0, 0)
+      const { lift, pitch, roll } = sus.motion
+      bounce = Math.max(bounce, Math.abs(lift))
+      tilt = Math.max(tilt, Math.abs(pitch), Math.abs(roll))
+    }
+    assert(bounce > (sim.race ? 0.001 : 0.004) && bounce <= 0.024)
+    assert(tilt > 0.0006 && tilt <= 0.008)
+    for (let i = 0; i < 320; i++) sus.integrate(1 / 120, 0, 0, 0)
+    for (const value of Object.values(sus.motion)) assert(Math.abs(value) < 1e-6)
+    sus.reset()
+    assert.deepEqual(sus.motion, { lift: 0, pitch: 0, roll: 0 })
+  })
+}
+
+for (const track of tracks.slice(0, 2)) {
+  test(track.name + ' excludes trees at junctions, curved roads and both connecting routes', () => {
+    const { city, stepX, stepZ } = new Simulation(track)
+    const nearCrossing = city.world(12, stepZ - 7)
+    assert(!city.clearForTree(nearCrossing.x, nearCrossing.z))
+    const inland = city.world(stepX / 2, stepZ / 2)
+    assert(city.clearForTree(inland.x, inland.z))
+    for (const line of city.lines)
+      for (let i = 1; i < line.length; i += 11) {
+        const a = line[i - 1],
+          b = line[i]
+        const yaw = Math.atan2(b.x - a.x, a.z - b.z)
+        for (const side of [-1, 1]) {
+          const x = (a.x + b.x) / 2 + side * 10 * Math.cos(yaw)
+          const z = (a.z + b.z) / 2 + side * 10 * Math.sin(yaw)
+          assert(!city.clearForTree(x, z))
+        }
+      }
+  })
+}
+
+test('default steering responds faster while retaining finer control at speed', () => {
+  const tap = (speed, sens) => {
+    const s = new Simulation(tracks[1])
+    s.cars = []
+    s.p.speed = speed
+    for (let i = 0; i < 12; i++) s.tick(1 / 120, { right: true }, { sens, trans: 'auto' })
+    return s.p.steer
+  }
+  assert(tap(10) > tap(10, 50))
+  assert(tap(10, 30) < tap(10, 50))
+  assert(tap(40) < tap(10) * 0.25)
+  assert(tap(40) / tap(40, 50) < tap(10) / tap(10, 50))
 })

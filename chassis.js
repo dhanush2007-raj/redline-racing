@@ -1,3 +1,5 @@
+import { roadHeight } from './surface.js'
+
 // SI units. Car-local X points right and Z points aft. All vertical positions
 // are displacements from the static, loaded ride height.
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x))
@@ -73,10 +75,13 @@ export class Suspension {
     this.reset()
   }
   reset() {
+    this.motion = { lift: 0, pitch: 0, roll: 0 }
     this.heave = this.pitch = this.roll = this.vy = this.pitchRate = this.rollRate = this.roughness = 0
     for (const w of this.wheels)
       Object.assign(w, {
         height: 0,
+        baseline: 0,
+        bump: 0,
         velocity: 0,
         load: w.staticLoad,
         compression: 0,
@@ -103,13 +108,13 @@ export class Suspension {
     for (const w of this.wheels) {
       const x = p.x + c * w.x - s * w.mountZ,
         z = p.z + s * w.x + c * w.mountZ
-      const rough = 0.00092 * sin(x * 0.91 + z * 1.87) + 0.00062 * cos(z * 0.47 - x * 2.23)
+      const rough = roadHeight(x, z, this.race)
       if (ref) {
         const offset = ref.offset + w.x * cos(a) - w.mountZ * sin(a)
         const dist = ref.s - w.x * sin(a) - w.mountZ * cos(a)
         w.curb = abs(offset) > 8.92 && abs(offset) < 9.77
         w.off = abs(offset) >= 9.77
-        w.terrain = circuitSurface(offset, dist, sim.road.ds) + rough * 0.41
+        w.terrain = circuitSurface(offset, dist, sim.road.ds) + rough
       } else if (sim.mile) {
         const s = sim.mile.s - w.mountZ * cos(p.yaw - sim.mile.yaw) - w.x * sin(p.yaw - sim.mile.yaw)
         const joints = sim.tunnel ? Math.exp(-Math.pow(Math.sin((s * Math.PI) / 15) * 31, 2)) * 0.006 : 0
@@ -175,7 +180,13 @@ export class Suspension {
       this.roll += this.rollRate * h
     }
     this.roughness += (min(1, impulse / (4 * dt)) - this.roughness) * min(1, dt * 16)
+    // Follow the suspension over a bump, rejecting static ride height and
+    // high-frequency tyre chatter. These filters run at the physics rate.
+    const slow = 1 - Math.exp(-dt * 10),
+      fast = 1 - Math.exp(-dt * 46)
     for (const w of ws) {
+      w.baseline += (w.height - w.baseline) * slow
+      w.bump += (w.height - w.baseline - w.bump) * fast
       // Tyre load sensitivity reduces the total cornering force during load transfer.
       const load = w.load / w.staticLoad
       w.grip =
@@ -184,6 +195,12 @@ export class Suspension {
         (1 - 0.31 * w.damage) *
         clamp(1 - 0.065 * (load - 1), 0.82, 1.065)
     }
+    const [fl, fr, rl, rr] = ws
+    const front = (fl.bump + fr.bump) / 2,
+      rear = (rl.bump + rr.bump) / 2
+    this.motion.lift = clamp((front + rear) * 1.15, -0.024, 0.024)
+    this.motion.pitch = clamp((front - rear) * 0.49, -0.006, 0.006)
+    this.motion.roll = clamp((fr.bump + rr.bump - fl.bump - rl.bump) * 0.37, -0.008, 0.008)
   }
   kick(hit) {
     const rate = min(this.race ? 1.38 : 1.02, hit.dv * 0.043)
