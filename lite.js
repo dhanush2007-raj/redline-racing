@@ -1,3 +1,4 @@
+import { elevation } from './elevation.js'
 // Canvas projection for browsers with no WebGL 2 context. Shares the complete simulation.
 export class Lite {
   constructor(canvas) {
@@ -19,7 +20,10 @@ export class Lite {
     this.clear()
     this.cameraMode = 0
     const { road } = sim
-    const tile = (color, ...points) => this.tiles.push({ color, points })
+    const tile = (color, ...points) => {
+      for (const q of points) q[2] = (q[2] || 0) + elevation(q[0], q[1], sim.race)
+      this.tiles.push({ color, points })
+    }
     const rect = (color, x, z, w, d) => tile(color, [x, z], [x + w, z], [x + w, z + d], [x, z + d])
     if (road) {
       for (let i = 0; i < road.points.length; i += 2) {
@@ -178,7 +182,7 @@ export class Lite {
       ) {
         for (const side of [-1, 1]) {
           const q = road.at(s, side * (road.tunnel(s) ? 9.8 : 13))
-          const [x, d, y] = local([q.x, q.z, q.y])
+          const [x, d, y] = local([q.x, q.z, q.y + elevation(q.x, q.z)])
           if (d < 1) continue
           objects.push([
             d,
@@ -229,15 +233,17 @@ export class Lite {
                 last = sim.city.world(right, bottom)
               const depth = local([first.x, first.z])[1]
               if (depth < -25 || depth > 215) continue
+              const y1 = elevation(first.x, first.z),
+                y2 = elevation(last.x, last.z)
               objects.push([
                 depth,
                 () => {
                   const face = (col, h1, h2) =>
                     poly(col, [
-                      [first.x, first.z, h1],
-                      [last.x, last.z, h1],
-                      [last.x, last.z, h2],
-                      [first.x, first.z, h2],
+                      [first.x, first.z, h1 + y1],
+                      [last.x, last.z, h1 + y2],
+                      [last.x, last.z, h2 + y2],
+                      [first.x, first.z, h2 + y1],
                     ])
                   face(night ? '#161d38' : '#9e8690', 0, 19 + (k % 3) * 10)
                   face(['#e84c81', '#67cdee', '#ffe0a4'][k % 3], 3, 4)
@@ -253,7 +259,7 @@ export class Lite {
       const vertex = (x, y) => [
         gate.x + x * Math.cos(gate.yaw),
         gate.z + x * Math.sin(gate.yaw),
-        y + (gate.y || 0),
+        y + (gate.y || 0) + elevation(gate.x, gate.z),
       ]
       objects.push([
         local(vertex(0, 0))[1],
@@ -270,7 +276,11 @@ export class Lite {
     }
     for (const car of [...sim.cars, p]) {
       if (car.hidden || (car === p && this.cameraMode >= 2)) continue
-      const [x, d, y] = local([car.x, car.z, car.y || 0])
+      const [x, d, y] = local([
+        car.x,
+        car.z,
+        car === p ? p.y : (car.y || 0) + elevation(car.x, car.z, race),
+      ])
       if (d < 1 || d > 175) continue
       objects.push([
         d,

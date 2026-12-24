@@ -1,3 +1,5 @@
+import { drapeRoad } from './roadmesh.js'
+import { elevation, groundInstance, roadPose } from './elevation.js'
 import * as T from './vendor/three.module.min.js'
 import { mesh, basic, texture, decal } from './vehicles.js'
 const { sin, cos, PI, abs } = Math
@@ -12,7 +14,7 @@ export function boulevard(scene, city, items, mat) {
     indices = 0
   const slices = items.map(([matrix]) => {
     scale.setFromMatrixScale(matrix)
-    const n = (x) => (x < 24 ? 1 : Math.ceil(x / 5))
+    const n = (x) => (matrix.elements[13] < 0.18 ? Math.ceil(x / 2.5) : x < 24 ? 1 : Math.ceil(x / 5))
     const x = n(scale.x),
       z = n(scale.z),
       key = x * 100 + z
@@ -35,7 +37,7 @@ export function boulevard(scene, city, items, mat) {
     for (let a = 0; a < g.attributes.position.count; a++) {
       p.fromBufferAttribute(g.attributes.position, a).applyMatrix4(matrix)
       const { x, z } = city.world(p.x, p.z)
-      position.setXYZ(i, x, p.y, z)
+      position.setXYZ(i, x, p.y + elevation(x, z), z)
       color.setXYZ(i, tint.r, tint.g, tint.b)
       uv.setXY(i++, g.attributes.uv.getX(a), g.attributes.uv.getY(a))
     }
@@ -58,6 +60,7 @@ function instances(parent, geometry, material) {
     temp.rotation.set(0, yaw, rz, 'YXZ')
     temp.scale.set(w, h, d)
     temp.updateMatrix()
+    if (parent.isScene) groundInstance(temp.matrix, false, y < 0.25)
     entries.push([temp.matrix.clone(), new T.Color(color)])
   }
   add.flush = () => {
@@ -135,8 +138,7 @@ export function district(scene, sim, roadMat, glow, leaves) {
   const add = instances(scene, new T.BoxGeometry(), new T.MeshLambertMaterial())
   const lit = instances(scene, new T.BoxGeometry(), basic(0xffffff))
   const verts = [],
-    uv = [],
-    indices = []
+    uv = []
   const sign = instances(
     scene,
     new T.PlaneGeometry(),
@@ -148,7 +150,9 @@ export function district(scene, sim, roadMat, glow, leaves) {
     const yaw = -point.yaw
     for (const side of [-1, 1]) {
       const a = city.at(s, 10 * side)
-      verts.push(a.x, -0.009, a.z)
+      // Overlap the grid only at the two junctions.
+      const overlap = Math.max(0, Math.min(1, (16 - Math.min(s, city.length - s)) / 6))
+      verts.push(a.x, -0.009 * overlap, a.z)
       uv.push(((side + 1) * 5) / (city.X + 10), s / (2 * (city.Z + 10)))
       if (s <= 9 || city.length - s <= 9) continue
       const b = city.at(s, 9.98 * side),
@@ -176,10 +180,6 @@ export function district(scene, sim, roadMat, glow, leaves) {
         }
       }
     }
-    if (i) {
-      const base = i * 2
-      indices.push(base - 2, base - 1, base, base, base - 1, base + 1)
-    }
     if (s > 10 && s < city.length - 10) {
       for (const n of [-0.12, 0.12]) {
         const q = city.at(s, n)
@@ -201,8 +201,7 @@ export function district(scene, sim, roadMat, glow, leaves) {
   const g = new T.BufferGeometry()
   g.setAttribute('position', new T.Float32BufferAttribute(verts, 3))
   g.setAttribute('uv', new T.Float32BufferAttribute(uv, 2))
-  g.setIndex(indices)
-  g.computeVertexNormals()
+  drapeRoad(g)
   roadMat.side = T.DoubleSide
   mesh(scene, g, roadMat).receiveShadow = true
   const animate = coast ? skylineWheel(scene, city.X + 163, -321, false) : crossing(scene, city, add, lit)
@@ -305,7 +304,7 @@ function eventMarkers(scene, sim, glow) {
     gate.visible = !!g
     path.visible = !!(g && run)
     if (!g) return
-    gate.position.set(g.x, g.y || 0, g.z)
+    gate.position.set(g.x, (g.y || 0) + elevation(g.x, g.z), g.z)
     const route = run?.event.route || sim.city
     gate.rotation.y = -g.yaw
     const kind = run?.gates
@@ -326,8 +325,10 @@ function eventMarkers(scene, sim, glow) {
     path.count = 0
     for (let s = Math.ceil((a.s + 4) / 6) * 6; s < Math.min(last, a.s + 144); s += 6) {
       const q = route.at(s)
-      point.position.set(q.x, (q.y || 0) + 0.046, q.z)
-      point.rotation.set(-PI / 2 + Math.atan(q.grade || 0), -q.yaw, 0, 'YXZ')
+      roadPose(q, q, false, q)
+      point.position.set(q.x, q.y + 0.046, q.z)
+      point.rotation.set(Math.atan(q.grade), -q.yaw, q.bank, 'YXZ')
+      point.rotateX(-PI / 2)
       point.updateMatrix()
       const bend = abs(sin(route.at(s + 12).yaw - route.at(s - 8).yaw)) / 20
       const load = (sim.p.speed ** 2 * bend) / (8.1 * (1 - 0.115 * sim.climate.wet))

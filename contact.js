@@ -71,7 +71,8 @@ export function contactShadows(sim, scene) {
   return (p) => {
     shadows.count = 0
     add(p)
-    for (const c of sim.cars) if (!c.hidden && (c.x - p.x) ** 2 + (c.z - p.z) ** 2 < 205 ** 2) add(c)
+    for (const c of sim.cars)
+      if (!c.hidden && (c.x - p.x) ** 2 + (c.z - p.z) ** 2 < 205 ** 2) add(c.surface)
     shadows.instanceMatrix.needsUpdate = true
   }
 }

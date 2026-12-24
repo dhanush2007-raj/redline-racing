@@ -1,7 +1,7 @@
 import { pavementData, roadSpan, circuitScale } from './surface.js'
 import * as T from './vendor/three.module.min.js'
 
-// Planar road reflections. The mirror pass sees the same camera reflected through y = 0.
+// Planar road reflections. The mirror pass sees the same camera reflected through the local road plane.
 export function pavement(night, race) {
   const load = (file, color = false) => {
     const t = new T.TextureLoader().load('assets/' + file + '.jpg')
@@ -233,7 +233,7 @@ export class Optics {
     this.pass.frustumCulled = false
     this.post.add(this.pass)
   }
-  draw(renderer, camera, player, level, strength, speed, climate, tunnel, hills) {
+  draw(renderer, camera, player, level, strength, speed, climate, tunnel, hills, road) {
     const low = level === 'low',
       scene = this.scene
     const w = renderer.domElement.width,
@@ -274,9 +274,12 @@ export class Optics {
     if (reflection) {
       const c = this.reflected
       c.copy(camera)
-      c.position.y *= -1
-      const v = camera.getWorldDirection(new T.Vector3())
-      v.y *= -1
+      // Reflect around the tangent under the car as it climbs and descends.
+      const normal = new T.Vector3(-road.slopeX, 1, -road.slopeZ).normalize()
+      const center = new T.Vector3(road.x, road.y, road.z)
+      c.position.sub(center).reflect(normal).add(center)
+      const v = camera.getWorldDirection(new T.Vector3()).reflect(normal)
+      c.up.set(0, 1, 0).applyQuaternion(camera.quaternion).reflect(normal).negate()
       c.lookAt(c.position.clone().add(v))
       for (const surface of this.surfaces) surface.visible = false
       renderer.setRenderTarget(this.mirror)

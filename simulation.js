@@ -1,3 +1,4 @@
+import { roadPose } from './elevation.js'
 import { countryTraffic, rivalTick } from './routes.js'
 import { Challenges } from './challenges.js'
 import { Climate } from './climate.js'
@@ -278,6 +279,7 @@ export class Simulation {
       this.challenges = new Challenges(this)
       this.city.addTraffic(this.cars)
     }
+    this.locate()
   }
   reset() {
     this.challenges?.reset()
@@ -354,7 +356,6 @@ export class Simulation {
     const clutch = p.shift ? 0 : clamp(1 - p.hand * 1.5, 0, 1)
     const rev = Math.max(idle, p.throttle * red * (0.29 + 0.6 * p.hand), Math.min(1, ratio) * red)
     p.rpm = ease(p.rpm, rev, p.shift ? 21 : 13)
-    this.locate()
     const cleanDown = this.race ? 0.00215 * speed ** 2 : 0,
       down = cleanDown * p.damage.aero
     p.suspension.sample(this)
@@ -606,16 +607,11 @@ export class Simulation {
     }
   }
   locate() {
-    if (!this.city) return
     const p = this.p,
-      r = this.city.region
-    this.mile = this.city.outside(p.x, p.z) ? r.nearest(p.x, p.z) : null
-    p.y = this.mile?.y || 0
-    p.grade = this.mile ? this.mile.grade * cos(p.yaw - this.mile.yaw) : 0
-    p.bank = this.mile
-      ? -Math.atan((this.mile.grade * sin(p.yaw - this.mile.yaw)) / hypot(1, p.grade))
-      : 0
-    this.tunnel = !!this.mile && r.tunnel(this.mile.s)
+      city = this.city
+    this.mile = city?.outside(p.x, p.z) ? city.region.nearest(p.x, p.z) : null
+    this.tunnel = !!this.mile && city.region.tunnel(this.mile.s)
+    roadPose(p, p, this.race, this.mile)
   }
   boundaries() {
     const p = this.p

@@ -2,6 +2,8 @@ import { atmosphere } from './atmosphere.js'
 import { landscape } from './landscape.js'
 import { boulevard, district } from './district.js'
 import { pavement } from './optics.js'
+import { drapeRoad } from './roadmesh.js'
+import { elevation, groundInstance } from './elevation.js'
 import * as T from './vendor/three.module.min.js'
 import { texture, mesh, basic, decal } from './vehicles.js'
 import { random, angle } from './simulation.js'
@@ -181,8 +183,8 @@ class Batch {
     m.updateMatrix()
     if (this.city && this.groups.get(key).geo.type !== 'BoxGeometry') {
       const pos = this.city.world(x, z)
-      m.matrix.setPosition(pos.x, y, pos.z)
-    }
+      m.matrix.setPosition(pos.x, y + elevation(pos.x, pos.z), pos.z)
+    } else if (!this.city) groundInstance(m.matrix, true, y < 0.25)
     this.groups.get(key).items.push([m.matrix.clone(), new T.Color(color)])
   }
   flush() {
@@ -268,8 +270,8 @@ export function environment(scene, sim, glow) {
       new T.PlaneGeometry(
         w,
         d,
-        color === roadMat ? Math.ceil(w / 5) : 1,
-        color === roadMat ? Math.ceil(d / 5) : 1,
+        color === roadMat ? Math.ceil(w / 2.5) : race ? 192 : 1,
+        color === roadMat ? Math.ceil(d / 2.5) : race ? 208 : 1,
       ),
       typeof color === 'number' ? new T.MeshLambertMaterial({ color }) : color,
       x,
@@ -280,9 +282,21 @@ export function environment(scene, sim, glow) {
       const points = plane.geometry.attributes.position
       for (let i = 0; i < points.count; i++) {
         const p = sim.city.world(points.getX(i), -points.getY(i))
-        points.setXY(i, p.x, -p.z)
+        points.setXYZ(i, p.x, -p.z, elevation(p.x, p.z))
+      }
+    } else if (race) {
+      // Concentrate the grass mesh around both circuits and keep a distant skirt.
+      const { position, uv } = plane.geometry.attributes
+      for (let i = 0; i < position.count; i++) {
+        const u = uv.getX(i),
+          v = uv.getY(i)
+        const x = u === 0 || u === 1 ? (u - 0.5) * w : 190 + (u - 0.5) * 768
+        const z = v === 0 || v === 1 ? (0.5 - v) * d : (0.5 - v) * 832
+        position.setXYZ(i, x, -z, elevation(x, z, true))
+        uv.setXY(i, 0.5 + x / w, 0.5 - z / d)
       }
     }
+    if (race || color === roadMat) plane.geometry.computeVertexNormals()
     plane.rotation.x = -PI / 2
     plane.receiveShadow = true
   }
@@ -434,7 +448,7 @@ export function environment(scene, sim, glow) {
           )
       }
       ground(2900, 2900, water, 0, 0, -1)
-    } else ground(2900, 2900, 0x151925)
+    } else ground(2900, 2900, 0x151925, 0, 0, -1)
     const block = loadMap(miami ? 'miami' : 'block')
     const neon = signs(rand)
     for (let i = -3; i < 3; i++)
@@ -596,8 +610,7 @@ export function environment(scene, sim, glow) {
     const geo = new T.BufferGeometry(),
       line = [],
       vs = [],
-      uv = [],
-      indices = []
+      uv = []
     for (let i = 0; i <= road.points.length; i++) {
       const s = i * road.ds
       for (const sign of [-1, 1]) {
@@ -643,16 +656,11 @@ export function environment(scene, sim, glow) {
             tree(a.x, a.z, 8 + rand() * 16)
         }
       }
-      if (i) {
-        const k = i * 2
-        indices.push(k - 2, k - 1, k, k, k - 1, k + 1)
-      }
     }
     geo.setAttribute('position', new T.Float32BufferAttribute(vs, 3))
     geo.setAttribute('uv', new T.Float32BufferAttribute(uv, 2))
     geo.setAttribute('wheelPath', new T.Float32BufferAttribute(line, 2))
-    geo.setIndex(indices)
-    geo.computeVertexNormals()
+    drapeRoad(geo, true)
     roadTex.repeat.set(1.8, 1.8)
     roadMat.side = T.DoubleSide
     mesh(scene, geo, roadMat).receiveShadow = true

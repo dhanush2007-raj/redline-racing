@@ -1,3 +1,4 @@
+import { elevation, roadPose } from './elevation.js'
 import { contactShadows } from './contact.js'
 import { bodyDamage } from './deformation.js'
 import { roadCar, opponents } from './garage.js'
@@ -124,7 +125,14 @@ async function traffic(sim, scene) {
     items.forEach((g, i) => {
       const c = sim.cars[i]
       const dist = Math.hypot(c.x - p.x, c.z - p.z)
-      const high = !c.hidden && make && dist < (sim.race ? 115 : 58)
+      if (c.hidden || dist >= 205) {
+        g.visible = false
+        if (make) detailed[i].visible = false
+        return
+      }
+      // The route owns c.y and c.grade. Keep its base values intact between frames.
+      const pose = roadPose((c.surface ??= {}), c, sim.race, c)
+      const high = make && dist < (sim.race ? 115 : 58)
       if (make) {
         const model = detailed[i]
         if (high) {
@@ -132,12 +140,12 @@ async function traffic(sim, scene) {
           model.lamps(p.headlights, !sim.race && c.braking, c.damage)
         }
         model.visible = high
-        model.position.set(c.x, (c.y || 0) - 0.022, c.z)
-        model.rotation.set(Math.atan(c.grade || 0), -c.yaw, 0, 'YXZ')
+        model.position.set(c.x, pose.y - 0.022, c.z)
+        model.rotation.set(Math.atan(pose.grade), -c.yaw, pose.bank, 'YXZ')
       }
-      g.visible = !c.hidden && !high && dist < 205
-      g.position.set(c.x, c.y || 0, c.z)
-      g.rotation.set(Math.atan(c.grade || 0), -c.yaw, 0, 'YXZ')
+      g.visible = !high
+      g.position.set(c.x, pose.y, c.z)
+      g.rotation.set(Math.atan(pose.grade), -c.yaw, pose.bank, 'YXZ')
     })
 }
 // Use a fixed pool for short trails of mist behind the nearest moving cars.
@@ -181,7 +189,7 @@ function trafficSpray(scene, glow, sim) {
         const d = drops[slot++ % drops.length]
         d.x = c.x - 2.1 * sin(c.yaw) + side * 0.8 * cos(c.yaw)
         d.z = c.z + 2.1 * cos(c.yaw) + side * 0.8 * sin(c.yaw)
-        d.y = (c.y || 0) - 2.1 * (c.grade || 0) + 0.16
+        d.y = c.surface.y - 2.1 * c.surface.grade + side * 0.8 * c.surface.bank + 0.16
         d.age = 0
         d.size = Math.min(1.4, c.speed / 30)
       }
@@ -322,7 +330,9 @@ function leaves(sim, scene, rnd) {
         if (!q.y && i % 3 === 0) q.x = 9999
       }
       const ground =
-        (p.y || 0) + (sim.mile ? sim.mile.grade * (dx * sin(sim.mile.yaw) - dz * cos(sim.mile.yaw)) : 0)
+        elevation(q.x, q.z, sim.race) +
+        (sim.mile?.y || 0) +
+        (sim.mile ? sim.mile.grade * (dx * sin(sim.mile.yaw) - dz * cos(sim.mile.yaw)) : 0)
       obj.position.set(q.x, ground + q.y + 0.056, q.z)
       obj.scale.set(0.53, 0.16, 1)
       obj.rotation.set(q.y * 2, i + q.y, q.y * 4)
@@ -612,16 +622,12 @@ export class World {
     }
     // Project the road slope onto the camera axes, including when the car
     // slides across a hill or the player orbits the chase camera.
-    if (sim.mile) {
-      const a = yaw - sim.mile.yaw,
-        slope = sim.mile.grade
-      const along = slope * cos(a),
-        across = -slope * sin(a)
-      camera.position.y += altitude - (inside ? eyeZ : dist) * along
-      if (inside) camera.position.y += eyeSide * across
-      camera.rotateX(Math.atan(along))
-      camera.rotateZ(Math.atan(across) * (hood ? 1 : 0.3))
-    }
+    const along = p.slopeX * dx + p.slopeZ * dz
+    const across = p.slopeX * cos(yaw) + p.slopeZ * sin(yaw)
+    camera.position.y += altitude - (inside ? eyeZ : dist) * along
+    if (inside) camera.position.y += eyeSide * across
+    camera.rotateX(Math.atan(along))
+    camera.rotateZ(Math.atan(across) * (hood ? 1 : 0.3))
     const motion = suspension.motion
     const strength =
       (this.roadMotion ?? 1) *
@@ -645,6 +651,7 @@ export class World {
       sim.climate,
       sim.tunnel,
       !!sim.mile,
+      p,
     )
     if (inside && camera.aspect < 0.92) this.player.cabin.strip.draw(renderer, camera.aspect)
   }

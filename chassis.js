@@ -1,3 +1,4 @@
+import { elevation } from './elevation.js'
 import { roadHeight } from './surface.js'
 
 // SI units. Car-local X points right and Z points aft. All vertical positions
@@ -75,6 +76,7 @@ export class Suspension {
     this.reset()
   }
   reset() {
+    this.normalAccel = 0
     this.motion = { lift: 0, pitch: 0, roll: 0 }
     this.heave = this.pitch = this.roll = this.vy = this.pitchRate = this.rollRate = this.roughness = 0
     for (const w of this.wheels)
@@ -100,9 +102,13 @@ export class Suspension {
   // Sample at the contact patches. Track offsets come from the centreline normal
   // and tangent at the car, avoiding four full curve searches per step.
   sample(sim) {
+    sim.locate()
     const p = sim.p,
       c = cos(p.yaw),
       s = sin(p.yaw)
+    // In the local frame of the road the body gets lighter at a crest
+    // and heavier in a depression. Account for the wheels' inertia too.
+    this.normalAccel = clamp(p.normalAccel || 0, -0.88 * G, 1.2 * G)
     const ref = sim.race ? sim.road.nearest(p.x, p.z) : null
     const a = ref ? p.yaw - ref.yaw : 0
     for (const w of this.wheels) {
@@ -126,6 +132,9 @@ export class Suspension {
         const seam = max(dx < 9.9 ? streetSeam(v, sim.stepZ) : 0, dz < 9.9 ? streetSeam(u, sim.stepX) : 0)
         w.terrain = rough + 0.011 * seam
       }
+      // Only the departure from the tangent belongs in wheel travel.
+      // The position and rotation of the entire rig already follow it.
+      w.terrain += elevation(x, z, this.race) - p.rise - (x - p.x) * p.waveX - (z - p.z) * p.waveZ
     }
   }
   // A 7 DOF vertical model: sprung heave/pitch/roll and four unsprung masses.
@@ -138,7 +147,7 @@ export class Suspension {
       h = dt / sub
     let impulse = 0
     for (let j = 0; j < sub; j++) {
-      let lift = -downforce,
+      let lift = -downforce - body * this.normalAccel,
         pitch = body * ax * cfg.cg + aeroMoment,
         roll = body * ay * cfg.rollArm
       for (const w of ws) {
@@ -167,7 +176,7 @@ export class Suspension {
           0,
           w.staticLoad + cfg.tire * (w.road - w.height) + cfg.tireDamping * (speed - w.velocity),
         )
-        w.velocity += (h * (normal - w.staticLoad - spring)) / cfg.unsprung
+        w.velocity += h * ((normal - w.staticLoad - spring) / cfg.unsprung - this.normalAccel)
         w.height += w.velocity * h
         w.load = normal
         impulse += abs(w.rate) * h

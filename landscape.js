@@ -1,3 +1,5 @@
+import { drapeRoad } from './roadmesh.js'
+import { elevation, groundInstance } from './elevation.js'
 import * as T from './vendor/three.module.min.js'
 import { texture, mesh, decal, basic } from './vehicles.js'
 import { random } from './simulation.js'
@@ -13,7 +15,9 @@ function ribbon(parent, points, profile, material, sx = 1, sz = 1) {
       let [x, y] = profile[i]
       if (typeof y === 'function') y = y(p)
       const k = vertices.length / 3
-      vertices.push(p.x + x * cos(p.yaw), p.y + y, p.z + x * sin(p.yaw))
+      const wx = p.x + x * cos(p.yaw),
+        wz = p.z + x * sin(p.yaw)
+      vertices.push(wx, p.y + y + (material.userData.asphalt ? 0 : elevation(wx, wz)), wz)
       uv.push((i / (width - 1)) * sx, p.s * sz)
       if (k >= width && i) indices.push(k - width - 1, k - width, k - 1, k - 1, k - width, k)
     }
@@ -21,8 +25,11 @@ function ribbon(parent, points, profile, material, sx = 1, sz = 1) {
   const g = new T.BufferGeometry()
   g.setAttribute('position', new T.Float32BufferAttribute(vertices, 3))
   g.setAttribute('uv', new T.Float32BufferAttribute(uv, 2))
-  g.setIndex(indices)
-  g.computeVertexNormals()
+  if (material.userData.asphalt) drapeRoad(g)
+  else {
+    g.setIndex(indices)
+    g.computeVertexNormals()
+  }
   mesh(parent, g, material).receiveShadow = true
 }
 function batch(group, g, mat, cast = false) {
@@ -33,6 +40,7 @@ function batch(group, g, mat, cast = false) {
     o.scale.set(w, h, d)
     o.rotation.set(Math.atan(q.grade || 0), -q.yaw, tilt, 'YXZ')
     o.updateMatrix()
+    groundInstance(o.matrix, false, offset < 0.25)
     transforms.push([o.matrix.clone(), new T.Color(color)])
   }
   add.finish = () => {
@@ -168,7 +176,7 @@ export function landscape(scene, sim, asphalt, glow) {
       [exit, -1],
     ]) {
       const q = r.path[Math.ceil((t * r.length) / r.ds) - (dir < 0 ? 1 : 0)]
-      const face = mesh(scene, wallGeo, facing, q.x, q.y, q.z)
+      const face = mesh(scene, wallGeo, facing, q.x, q.y + elevation(q.x, q.z), q.z)
       face.rotation.y = -q.yaw
       for (let i = 1; i < arch.length; i++) {
         const [x, y] = arch[i - 1],
@@ -225,12 +233,13 @@ export function landscape(scene, sim, asphalt, glow) {
         blades.push(rotor)
       }
     }
+    const joint = (p) => -0.008 * Math.max(0, Math.min(1, (16 - Math.min(p.s, r.length - p.s)) / 6))
     ribbon(
       group,
       pts,
       [
-        [-10, -0.008],
-        [10, -0.008],
+        [-10, joint],
+        [10, joint],
       ],
       asphalt,
       10 / (city.X + 10),
@@ -386,6 +395,7 @@ export function landscape(scene, sim, asphalt, glow) {
   }
   for (const [index, t] of [0.016, 0.242, 0.345, 0.728, 0.948].entries()) {
     const q = r.at(t * r.length)
+    q.y += elevation(q.x, q.z)
     const board = mesh(
       scene,
       new T.BoxGeometry(14, 2.2, 0.23),

@@ -1,3 +1,5 @@
+import { elevation, roadPose } from './elevation.js'
+import { drapeRoad } from './roadmesh.js'
 import { roadHeight, roadSpan } from './surface.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -559,4 +561,73 @@ test('default steering responds faster while retaining finer control at speed', 
   assert(tap(10, 30) < tap(10, 50))
   assert(tap(40) < tap(10) * 0.25)
   assert(tap(40) / tap(40, 50) < tap(10) / tap(10, 50))
+})
+
+test('undulations follow the same grade in either direction and are milder on circuits', () => {
+  let low = 0,
+    high = 0
+  for (let z = -200; z <= 200; z += 2) {
+    const pose = { x: 3, z, yaw: 0, speed: 30 }
+    const surface = roadPose({}, pose, false)
+    const back = roadPose({}, { ...pose, yaw: Math.PI }, false)
+    low = Math.min(low, surface.y)
+    high = Math.max(high, surface.y)
+    assert(Math.abs(surface.y - elevation(3, z)) < 1e-8)
+    assert(Math.abs(surface.grade + back.grade) < 1e-8)
+    assert(Math.abs(surface.grade) < 0.035)
+    assert(Math.abs(surface.normalAccel - back.normalAccel) < 1e-8)
+    assert(Math.abs(elevation(3, z, true)) <= Math.abs(surface.y) * 0.5 + 1e-8)
+    const h = 0.01,
+      ahead = elevation(3, z - h),
+      behind = elevation(3, z + h)
+    assert(Math.abs((ahead - behind) / (2 * h) - surface.grade) < 1e-6)
+    assert(Math.abs((900 * (ahead + behind - 2 * surface.y)) / (h * h) - surface.normalAccel) < 1e-4)
+  }
+  assert(high - low > 0.5)
+})
+
+test('vertical curvature unloads the tyres over crests and compresses the suspension in dips', () => {
+  const sim = new Simulation(tracks[1]),
+    p = sim.p,
+    sus = p.suspension
+  const load = () => sus.wheels.reduce((sum, w) => sum + w.load, 0)
+  const weight = load()
+  let crest = false,
+    dip = false
+  for (let i = 0; i < 300; i++) {
+    Object.assign(p, sim.city.region.at(45 + i, 2.4), { speed: 32 })
+    sus.sample(sim)
+    if (Math.abs(p.normalAccel) < 0.65) continue
+    // Hold the local curvature until the dynamic wheel loads settle.
+    for (let j = 0; j < 360; j++) sus.integrate(1 / 120, 0, 0, 0)
+    const moving = load(),
+      height = sus.heave
+    p.speed = 0
+    sus.sample(sim)
+    for (let j = 0; j < 360; j++) sus.integrate(1 / 120, 0, 0, 0)
+    assert(Math.abs(load() - weight) < 1)
+    if (moving < weight * 0.94 && height > sus.heave) crest = true
+    if (moving > weight * 1.06 && height < sus.heave) dip = true
+    if (crest && dip) break
+  }
+  assert(crest && dip)
+})
+
+test('road mesh tracks the elevation under each lane and preserves paint coordinates', () => {
+  const g = new T.BufferGeometry()
+  g.setAttribute(
+    'position',
+    new T.Float32BufferAttribute([-10, 0, 20, 10, 0, 20, -10, 0, 17, 10, 0, 17], 3),
+  )
+  g.setAttribute('uv', new T.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 1, 1], 2))
+  drapeRoad(g)
+  const { position, normal, uv } = g.attributes
+  assert(position.count > 4)
+  for (let i = 0; i < position.count; i++) {
+    const x = position.getX(i),
+      z = position.getZ(i)
+    assert(Math.abs(position.getY(i) - elevation(x, z)) < 1e-6)
+    assert(normal.getY(i) > 0.99)
+    assert(Math.abs(uv.getX(i) * 20 - 10 - x) < 1e-6)
+  }
 })
