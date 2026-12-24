@@ -110,10 +110,12 @@ export function expertRivalPolicy(sim, car, ref, targetOffset, paceScale = 1, tr
   const steer = clamp(desiredWheel / Math.max(0.015, maxLock), -1, 1)
 
   // Curvature-aware speed profile matched to real F1 tire + steering-rack cornering envelope.
-  const wetScale = 1 - 0.115 * (sim.climate?.wet || 0)
+  const wet = sim.climate?.wet || 0
+  const wetScale = 1 - 0.115 * wet
+  const wetCorner = 1 - 0.21 * wet
   const gripBoost = clamp(0.92 + 0.14 * paceScale, 0.95, 1.14)
-  const latBudget = 13.4 * wetScale * gripBoost * clamp(paceScale, 0.55, 1.16)
-  const brakeSlope = 23 * wetScale * gripBoost
+  const latBudget = 13.4 * wetCorner * gripBoost * clamp(paceScale, 0.55, 1.16)
+  const brakeSlope = 23 * wetScale * wetScale * gripBoost
   let targetSpeed = 80 * paceScale
   for (let d = 0; d <= 145; d += 10) {
     const k = abs(curvatureAt(road, ref.s, d))

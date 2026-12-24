@@ -84,7 +84,7 @@ export class Lite {
       c.fillRect(0, h * 0.74, w, h * 0.26)
       c.translate(w / 2, h * 0.85)
       const r = Math.min(w * 0.24, h * 0.2)
-      c.rotate(-ip.steer * (this.sim.wheelRatio || (this.sim.race ? 6.04 : 13.5)))
+      c.rotate(ip.steer * (this.sim.wheelRatio || (this.sim.race ? 6.04 : 13.5)))
       c.strokeStyle = '#323844'
       c.lineWidth = r * 0.19
       c.beginPath()
@@ -314,7 +314,7 @@ export class Lite {
           if (car === p) {
             c.translate(0, -pose.heave + pose.pitch * 1.3)
             c.rotate(-pose.roll)
-          } else if (car.suspension) {
+          } else if (car.suspension && car.ml && sim.smartRival) {
             c.translate(0, -car.suspension.heave + car.suspension.pitch * 1.3)
             c.rotate(-car.suspension.roll)
           }

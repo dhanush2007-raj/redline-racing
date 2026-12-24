@@ -70,7 +70,7 @@ async function traffic(sim, scene) {
   const carColors = sim.cars.map((c, i) => new T.Color(colors[i % 7]))
   if (make) {
     sim.cars.forEach((c, i) => {
-      const model = make(c.ml ? smartHex : colors[i % 7])
+      const model = make(c.ml && sim.smartRival ? smartHex : colors[i % 7])
       model.deform = bodyDamage(model)
       model.visible = false
       detailed.push(model)
@@ -202,6 +202,7 @@ async function traffic(sim, scene) {
       if (make) {
         const model = detailed[i]
         if (high) {
+          model.setColor?.(c.ml && sim.smartRival ? smartHex : colors[i % 7])
           model.deform(c.damage)
           model.lamps(p.headlights, !sim.race && c.braking, c.damage)
           model.position.set(interpCar.x, pose.y - 0.022, interpCar.z)

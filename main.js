@@ -114,10 +114,17 @@ let selected = 0,
   input = {},
   heldCodes = Object.fromEntries(Object.keys(defaults).map((k) => [k, new Set()])),
   prevPadButtons = [],
+  gpSteerActive = false,
   pads = {},
   busy = false
 const panel = $('panel'),
   keyName = (code) => code.replace(/^Key|^Digit/, '').replace('Arrow', '')
+function syncSimSettings() {
+  if (!sim) return
+  sim.rivalStrength = clamp(settings.rivalStrength ?? DEFAULT_RIVAL_STRENGTH, 50, 125)
+  sim.rivalComp = clamp(settings.rivalComp ?? DEFAULT_RIVAL_COMP, 0, 100)
+  sim.smartRival = settings.smartRival ?? DEFAULT_SMART_RIVAL
+}
 function save() {
   try {
     localStorage.redline1 = JSON.stringify(settings)
@@ -129,6 +136,7 @@ function save() {
   $('rivalStrengthOut').value = settings.rivalStrength + '%'
   $('rivalCompOut').value = settings.rivalComp + '%'
   $('motionPercent').value = settings.roadMotion + '%'
+  syncSimSettings()
   if (view) view.roadMotion = settings.roadMotion / 100
   $('touch').children[1].hidden = settings.trans !== 'manual'
   view?.quality(settings.quality)
@@ -254,6 +262,7 @@ $('close').onclick = $('done').onclick = close
 function clear() {
   pads = {}
   prevPadButtons = []
+  gpSteerActive = false
   for (const s of Object.values(heldCodes)) s.clear()
   input = Object.fromEntries(Object.keys(defaults).map((k) => [k, false]))
   document.querySelectorAll('#touch .active').forEach((el) => el.classList.remove('active'))
@@ -366,6 +375,7 @@ function key(e) {
   }
   if (k) {
     e.preventDefault()
+    if (pressed && (k === 'left' || k === 'right')) gpSteerActive = false
     const bucket = heldCodes[k]
     if (pressed) {
       const wasDown = bucket.size > 0
@@ -417,17 +427,23 @@ function readGamepad() {
   }
   if (!gp) {
     prevPadButtons = []
+    gpSteerActive = false
     return null
   }
   const deadzone = 0.08
   const rawX = gp.axes[0] || 0
   let steer = 0
   if (Math.abs(rawX) > deadzone) {
-    const mag = clamp((Math.abs(rawX) - deadzone) / (1 - deadzone), 0, 1)
-    steer = Math.sign(rawX) * Math.pow(mag, 1.45)
+    steer = Math.sign(rawX) * clamp((Math.abs(rawX) - deadzone) / (1 - deadzone), 0, 1)
+    gpSteerActive = true
   }
   const btn = (idx) => gp.buttons[idx]?.value || 0
   const pressed = (idx) => !!(gp.buttons[idx]?.pressed || btn(idx) > 0.5)
+  const dpadSteer = (pressed(15) ? 1 : 0) - (pressed(14) ? 1 : 0)
+  if (dpadSteer) {
+    steer = dpadSteer
+    gpSteerActive = true
+  }
   const edge = (idx) => pressed(idx) && !prevPadButtons[idx]
   if (edge(9)) action('pause', true)
   if (edge(3)) action('camera', true)
@@ -437,6 +453,7 @@ function readGamepad() {
   prevPadButtons = gp.buttons.map((b) => !!(b && (b.pressed || b.value > 0.5)))
   return {
     steer,
+    useSteer: gpSteerActive,
     gas: Math.max(btn(7), pressed(1) ? 1 : 0),
     brake: btn(6),
     hand: pressed(0) || pressed(2) ? 1 : 0,
@@ -464,6 +481,7 @@ async function launch() {
     }
     view.roadMotion = settings.roadMotion / 100
     sim = new Simulation(tracks[selected])
+    syncSimSettings()
     sim.climate.tick(0, settings)
     $('events').hidden = sim.race
     $('events').title = 'Challenges (' + keyName(settings.keys.events) + ')'
@@ -563,7 +581,7 @@ function hud() {
   const r = p.rpm / sim.spec.red
   $('rev').style.setProperty('--pct', 100 * r + '%')
   $('rev').style.setProperty('--color', r > 0.9 ? '#ff4328' : 'var(--lime)')
-  const maxDeg = Math.max(15, settings.steerAngle || DEFAULT_STEER_ANGLE)
+  const maxDeg = Math.max(4, p.maxLockDeg || settings.steerAngle || DEFAULT_STEER_ANGLE)
   const steerDeg = p.steerDeg || 0
   const steerPct = clamp((Math.abs(steerDeg) / maxDeg) * 50, 0, 50)
   const bar = $('steerBar')
@@ -893,7 +911,7 @@ function frame(now) {
         gas: Math.max(+!!input.gas, gp.gas),
         brake: Math.max(+!!input.brake, gp.brake),
         hand: Math.max(+!!input.hand, gp.hand),
-        ...(Math.abs(gp.steer) > 0 && !input.left && !input.right ? { steer: gp.steer } : {}),
+        ...(gp.useSteer && !input.left && !input.right ? { steer: gp.steer } : {}),
       }
     : input
   acc += dt

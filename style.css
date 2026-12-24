@@ -1021,7 +1021,10 @@ p {
   justify-content: flex-end;
   gap: 0.45em;
   margin-top: 2px;
-  font: 700 0.36em Barlow, Arial, sans-serif;
+  font-family: Barlow, Arial, sans-serif;
+  font-weight: 700;
+  font-size: max(11px, 0.36em);
+  line-height: 1.2;
   letter-spacing: 0.06em;
   font-variant-numeric: tabular-nums;
 }

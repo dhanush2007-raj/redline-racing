@@ -418,3 +418,109 @@ test('all DOM element IDs referenced in main.js exist in index.html', () => {
   const missing = [...idsInJs].filter((id) => !idsInHtml.has(id))
   assert.deepEqual(missing, [], `IDs referenced in main.js missing from index.html: ${missing.join(', ')}`)
 })
+
+test('ML Smart Rival handles 125% strength / 100% comp in rain & dry traffic, recovers from backwards wall pins, and toggles mid-race cleanly', () => {
+  // 1. Full 6-car race at extreme 125% strength + 100% comp in both clear and rain on both circuits
+  for (const track of tracks.slice(2)) {
+    for (const weather of ['clear', 'rain']) {
+      const sim = new Simulation(track)
+      sim.countdown = 0
+      const ml = sim.cars[0]
+      let maxOff = 0
+      for (let i = 0; i < 120 * 170 && !ml.finish; i++) {
+        sim.tick(1 / 120, { gas: i < 180 }, { trans: 'auto', weather, rivalStrength: 125, rivalComp: 100, smartRival: true })
+        maxOff = Math.max(maxOff, Math.abs(ml.trackOffset || 0))
+      }
+      assert(ml.finish > 0, `${track.id} ${weather} 125%/100% should finish`)
+      assert(maxOff < 9.4, `${track.id} ${weather} 125%/100% stayed on asphalt (maxOff=${maxOff.toFixed(2)})`)
+    }
+  }
+
+  // 2. Backwards wall-pin unstick test in Marina GP
+  {
+    const sim = new Simulation(tracks[3])
+    sim.countdown = 0
+    const ml = sim.cars[0]
+    const pose = sim.road.at(500, 12.0)
+    Object.assign(ml, pose, { progress: 500, yaw: pose.yaw + Math.PI, speed: 0, side: 0, turn: 0, gear: 1 })
+    stepSim(sim, 15, {}, { rivalStrength: 125, rivalComp: 100, smartRival: true })
+    assert(ml.progress > 650, `Backwards-pinned ML car should recover forward, got progress=${ml.progress.toFixed(1)}`)
+    assert(Math.abs(ml.trackOffset) < 8.0)
+  }
+
+  // 3. Mid-race toggle smartRival OFF -> collide (rail knockback) -> toggle back ON (gear sync)
+  {
+    const sim = new Simulation(tracks[2])
+    sim.countdown = 0
+    stepSim(sim, 5, { gas: true }, { smartRival: false })
+    const c0 = sim.cars[0]
+    assert.equal(sim.isSmartRival(c0), false)
+    sim.p.x = c0.x + Math.sin(c0.yaw) * 3.0
+    sim.p.z = c0.z - Math.cos(c0.yaw) * 3.0
+    sim.p.yaw = c0.yaw + Math.PI
+    sim.p.speed = 45
+    sim.collide(c0)
+    assert(Math.hypot(c0.ox || 0, c0.oz || 0) > 0.1, 'Rail-mode car 0 should receive collision offset ox/oz')
+    stepSim(sim, 4, {}, { smartRival: false })
+    const speedBefore = c0.speed
+    sim.tick(1 / 120, {}, { smartRival: true })
+    assert(c0.gear >= 2, `Toggling smartRival ON at ${speedBefore.toFixed(1)} m/s should sync gear >= 2, got ${c0.gear}`)
+  }
+
+  // 4. Default rivalComp=50% actively uses apex lanes (not stuck in centerline 0)
+  {
+    const sim = new Simulation(tracks[2])
+    sim.countdown = 0
+    const visited = new Set()
+    for (let i = 0; i < 120 * 25; i++) {
+      sim.tick(1 / 120, {}, { rivalStrength: 100, rivalComp: 50, smartRival: true })
+      visited.add(sim.cars[1].targetLane)
+    }
+    assert(visited.has(5.5) || visited.has(-5.5), `Rivals should use apex lanes at default comp=50%, saw ${[...visited]}`)
+  }
+})
+
+test('exact steering angle calibration on Supra & F1, analog sensitivity scaling, and zero far-traffic 10 Hz drift', () => {
+  // Exact steering degrees on BOTH Supra and F1 when steerAngle is specified
+  for (const ti of [0, 2]) {
+    for (const deg of [24, 33, 42]) {
+      const s = new Simulation(tracks[ti])
+      s.cars = []
+      s.countdown = 0
+      stepSim(s, 1.0, { steer: 1 }, { steerAngle: deg, wheelDeg: 'auto' })
+      assert(
+        Math.abs(s.p.steerDeg - deg) < 0.05,
+        `${tracks[ti].id} steerAngle=${deg} gave ${s.p.steerDeg.toFixed(2)}`,
+      )
+      const expectedWheel = ti === 2 ? 180 : 450
+      assert(Math.abs(s.p.wheelDeg - expectedWheel) < 0.5)
+    }
+  }
+
+  // Analog sensitivity slider scales partial-stick steering response
+  const partialSteer = (sens) => {
+    const s = new Simulation(tracks[0])
+    s.cars = []
+    s.p.speed = 15
+    stepSim(s, 0.2, { steer: 0.5 }, { sens })
+    return s.p.steerDeg
+  }
+  const s20 = partialSteer(20),
+    s65 = partialSteer(65),
+    s100 = partialSteer(100)
+  assert(s20 < s65 && s65 < s100, `Analog sensitivity should scale steering: ${s20}, ${s65}, ${s100}`)
+
+  // Far-traffic 10 Hz update keeps pace with zero 8% IEEE-754 time drift and zero-snaps c.ox after bump
+  const s = new Simulation(tracks[0])
+  const far = s.cars.find(
+    (c) => !c.hidden && !c.country && c.rival == null && Math.hypot(c.x - s.p.x, c.z - s.p.z) > 260,
+  )
+  assert(far)
+  far.ox = 0.0005
+  far.oz = 0
+  far.vx = 0
+  far.vz = 0
+  far.contact = 0
+  stepSim(s, 1.5, {})
+  assert.equal(far.ox, 0, 'Tiny residual c.ox should zero-snap to re-enable 10 Hz throttling')
+})

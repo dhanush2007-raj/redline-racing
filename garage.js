@@ -363,6 +363,12 @@ export async function opponents(f1) {
     const paint = new T.MeshStandardMaterial({ color, roughness: 0.26, metalness: 0.44 })
     const tail = red.clone()
     const palette = [paint, carbon, glass, tail, metal, light]
+    group.setColor = (hex) => {
+      if (group._color === hex) return
+      group._color = hex
+      paint.color.setHex(hex)
+    }
+    group._color = color
     group.lamps = (dark, braking, damage) => {
       const intensity = (1 - (damage?.rear || 0)) * (braking ? 4.8 : 0.52 + dark * 1.8)
       tail.color.setRGB(intensity, 0.013 * intensity, 0.006 * intensity)

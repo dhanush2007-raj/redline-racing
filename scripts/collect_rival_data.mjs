@@ -186,20 +186,22 @@ if (mode === 'expert') {
   const allY = []
   const summary = []
   const configs = [
-    // Alpine GP clean + varied pace + wet + perturbed recovery
+    // Alpine GP: low/mid/high pace in dry & full rain + perturbed recovery
     { trackIndex: 2, laps: 2, pace: 1.0, wet: 0, perturb: false, seed: 11, sampleStride: 3 },
-    { trackIndex: 2, laps: 2, pace: 0.75, wet: 0, perturb: false, seed: 12, sampleStride: 4 },
-    { trackIndex: 2, laps: 2, pace: 1.15, wet: 0, perturb: false, seed: 13, sampleStride: 3 },
-    { trackIndex: 2, laps: 2, pace: 0.95, wet: 1.0, perturb: false, seed: 14, sampleStride: 4 },
+    { trackIndex: 2, laps: 2, pace: 0.6, wet: 0, perturb: false, seed: 12, sampleStride: 4 },
+    { trackIndex: 2, laps: 2, pace: 1.22, wet: 0, perturb: false, seed: 13, sampleStride: 3 },
+    { trackIndex: 2, laps: 2, pace: 1.0, wet: 1.0, perturb: false, seed: 14, sampleStride: 3 },
+    { trackIndex: 2, laps: 2, pace: 1.22, wet: 1.0, perturb: false, seed: 17, sampleStride: 3 },
     { trackIndex: 2, laps: 3, pace: 1.0, wet: 0.25, perturb: true, seed: 15, sampleStride: 3 },
-    { trackIndex: 2, laps: 2, pace: 0.85, wet: 0.8, perturb: true, seed: 16, sampleStride: 4 },
-    // Marina GP clean + varied pace + wet + perturbed recovery
+    { trackIndex: 2, laps: 2, pace: 1.1, wet: 0.9, perturb: true, seed: 16, sampleStride: 3 },
+    // Marina GP: low/mid/high pace in dry & full rain + perturbed recovery
     { trackIndex: 3, laps: 2, pace: 1.0, wet: 0, perturb: false, seed: 21, sampleStride: 3 },
-    { trackIndex: 3, laps: 2, pace: 0.75, wet: 0, perturb: false, seed: 22, sampleStride: 4 },
-    { trackIndex: 3, laps: 2, pace: 1.15, wet: 0, perturb: false, seed: 23, sampleStride: 3 },
-    { trackIndex: 3, laps: 2, pace: 0.95, wet: 1.0, perturb: false, seed: 24, sampleStride: 4 },
+    { trackIndex: 3, laps: 2, pace: 0.6, wet: 0, perturb: false, seed: 22, sampleStride: 4 },
+    { trackIndex: 3, laps: 2, pace: 1.22, wet: 0, perturb: false, seed: 23, sampleStride: 3 },
+    { trackIndex: 3, laps: 2, pace: 1.0, wet: 1.0, perturb: false, seed: 24, sampleStride: 3 },
+    { trackIndex: 3, laps: 2, pace: 1.22, wet: 1.0, perturb: false, seed: 27, sampleStride: 3 },
     { trackIndex: 3, laps: 3, pace: 1.0, wet: 0.25, perturb: true, seed: 25, sampleStride: 3 },
-    { trackIndex: 3, laps: 2, pace: 0.85, wet: 0.8, perturb: true, seed: 26, sampleStride: 4 },
+    { trackIndex: 3, laps: 2, pace: 1.1, wet: 0.9, perturb: true, seed: 26, sampleStride: 3 },
   ]
   for (const cfg of configs) {
     const res = runEpisode({ ...cfg, useModel: false, collect: true })
@@ -220,11 +222,13 @@ if (mode === 'expert') {
   const seedBase = +(args.seed || 100)
   const configs = [
     { trackIndex: 2, laps: 2, pace: 1.0, wet: 0, perturb: false, seed: seedBase + 1, sampleStride: 3 },
+    { trackIndex: 2, laps: 2, pace: 1.22, wet: 1.0, perturb: false, seed: seedBase + 7, sampleStride: 3 },
     { trackIndex: 2, laps: 2, pace: 1.0, wet: 0.6, perturb: true, seed: seedBase + 2, sampleStride: 3 },
-    { trackIndex: 2, laps: 2, pace: 0.8, wet: 0, perturb: true, seed: seedBase + 3, sampleStride: 4 },
+    { trackIndex: 2, laps: 2, pace: 0.75, wet: 0, perturb: true, seed: seedBase + 3, sampleStride: 4 },
     { trackIndex: 3, laps: 2, pace: 1.0, wet: 0, perturb: false, seed: seedBase + 4, sampleStride: 3 },
+    { trackIndex: 3, laps: 2, pace: 1.22, wet: 1.0, perturb: false, seed: seedBase + 8, sampleStride: 3 },
     { trackIndex: 3, laps: 2, pace: 1.0, wet: 0.6, perturb: true, seed: seedBase + 5, sampleStride: 3 },
-    { trackIndex: 3, laps: 2, pace: 0.8, wet: 0, perturb: true, seed: seedBase + 6, sampleStride: 4 },
+    { trackIndex: 3, laps: 2, pace: 0.75, wet: 0, perturb: true, seed: seedBase + 6, sampleStride: 4 },
   ]
   for (const cfg of configs) {
     const res = runEpisode({ ...cfg, useModel: true, collect: true })
@@ -242,13 +246,15 @@ if (mode === 'expert') {
   const results = []
   const configs = [
     { trackIndex: 2, laps: LAPS, pace: 1.0, wet: 0, perturb: false, seed: 501 },
-    { trackIndex: 2, laps: LAPS, pace: 0.75, wet: 0, perturb: false, seed: 502 },
-    { trackIndex: 2, laps: LAPS, pace: 1.15, wet: 0, perturb: false, seed: 503 },
+    { trackIndex: 2, laps: LAPS, pace: 0.6, wet: 0, perturb: false, seed: 502 },
+    { trackIndex: 2, laps: LAPS, pace: 1.22, wet: 0, perturb: false, seed: 503 },
     { trackIndex: 2, laps: LAPS, pace: 1.0, wet: 1.0, perturb: false, seed: 504 },
+    { trackIndex: 2, laps: LAPS, pace: 1.22, wet: 1.0, perturb: false, seed: 509 },
     { trackIndex: 3, laps: LAPS, pace: 1.0, wet: 0, perturb: false, seed: 505 },
-    { trackIndex: 3, laps: LAPS, pace: 0.75, wet: 0, perturb: false, seed: 506 },
-    { trackIndex: 3, laps: LAPS, pace: 1.15, wet: 0, perturb: false, seed: 507 },
+    { trackIndex: 3, laps: LAPS, pace: 0.6, wet: 0, perturb: false, seed: 506 },
+    { trackIndex: 3, laps: LAPS, pace: 1.22, wet: 0, perturb: false, seed: 507 },
     { trackIndex: 3, laps: LAPS, pace: 1.0, wet: 1.0, perturb: false, seed: 508 },
+    { trackIndex: 3, laps: LAPS, pace: 1.22, wet: 1.0, perturb: false, seed: 510 },
   ]
   for (const cfg of configs) {
     const res = runEpisode({ ...cfg, useModel: true, collect: false })
