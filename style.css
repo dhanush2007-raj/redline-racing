@@ -1015,3 +1015,49 @@ p {
     font-size: 14px;
   }
 }
+#steerHud {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.45em;
+  margin-top: 2px;
+  font: 700 0.36em Barlow, Arial, sans-serif;
+  letter-spacing: 0.06em;
+  font-variant-numeric: tabular-nums;
+}
+#steerTrack {
+  position: relative;
+  width: 9.5em;
+  height: 5px;
+  background: #ffffff2e;
+  border-radius: 3px;
+  overflow: hidden;
+}
+#steerTrack:before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: #ffffff75;
+}
+#steerBar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 0%;
+  background: #1cf2ff;
+  border-radius: 3px;
+}
+#steerVal {
+  min-width: 7.4em;
+  text-align: right;
+  color: #cfe4ff;
+}
+input:focus-visible {
+  outline: 3px solid white;
+  outline-offset: 3px;
+}

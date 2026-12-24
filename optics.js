@@ -4,7 +4,7 @@ import * as T from './vendor/three.module.min.js'
 // Planar road reflections. The mirror pass sees the same camera reflected through the local road plane.
 export function pavement(night, race) {
   const load = (file, color = false) => {
-    const t = new T.TextureLoader().load('assets/' + file + '.jpg')
+    const t = new T.TextureLoader().load('assets/' + file + '.webp')
     if (color) t.colorSpace = T.SRGBColorSpace
     t.anisotropy = 8
     t.wrapS = t.wrapT = T.RepeatWrapping

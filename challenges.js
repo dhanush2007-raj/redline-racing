@@ -94,6 +94,7 @@ export class Challenges {
         car.path += 65
         car.follow(car, 0)
       }
+    sim.snapInterpolation?.()
   }
   get gate() {
     if (!this.run) return this.radar
@@ -124,6 +125,7 @@ export class Challenges {
       if (r.started) r.elapsed += dt
       if (r.gates) {
         const progress = r.event.route.nearest(p.x, p.z).s
+        r.playerProgress = progress
         r.rank = 1 + this.sim.rivals.filter((c) => c.progress > progress || c.progress >= r.finish).length
       }
     }

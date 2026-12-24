@@ -174,16 +174,20 @@ export function cockpit(body, f1) {
       target.dispose()
       strip.dispose()
     },
-    draw(renderer, scene, player, sim, active, quality) {
+    draw(renderer, scene, player, sim, active, quality, ip) {
       const p = sim.p
-      wheel.rotation.z = -p.steer * (f1 ? 4.3 : 13.5)
+      const steer = ip ? ip.steer : p.steer
+      const ratio = sim.wheelRatio || (f1 ? 6.04 : 13.5)
+      wheel.rotation.z = -steer * ratio
       if (f1) {
         column.position.z = active ? -0.605 : anchor.z
         column.position.y = active ? 0.65 : anchor.y
       }
       // The street wheel has several turns of lock. Feed the rim through
       // the gloves after the driver's arms reach their comfortable range.
-      grip.rotation.z = f1 ? wheel.rotation.z : 1.51 * Math.tanh(wheel.rotation.z / 1.51)
+      grip.rotation.z = f1
+        ? Math.max(-2.35, Math.min(2.35, wheel.rotation.z))
+        : 1.51 * Math.tanh(wheel.rotation.z / 1.51)
       arms(active)
       for (const o of glass) o.visible = !active
       for (const [o, mat] of mirrors) o.material = active ? mirrorMat : mat
@@ -191,8 +195,14 @@ export function cockpit(body, f1) {
       update(sim)
       if (sim.time >= last && sim.time - last < (quality === 'low' ? 0.099 : 0.033)) return
       last = sim.time
-      rear.position.set(p.x, (p.y || 0) + (f1 ? 0.86 : 1.11) + p.suspension.heave, p.z)
-      rear.rotation.set(-0.058 - (p.grade || 0), Math.PI - p.yaw, 0, 'YXZ')
+      const px = ip ? ip.x : p.x,
+        py = ip ? ip.y : p.y || 0,
+        pz = ip ? ip.z : p.z,
+        pyaw = ip ? ip.yaw : p.yaw,
+        pgrade = ip ? ip.grade : p.grade || 0,
+        pheave = ip ? ip.heave : p.suspension.heave
+      rear.position.set(px, py + (f1 ? 0.86 : 1.11) + pheave, pz)
+      rear.rotation.set(-0.058 - pgrade, Math.PI - pyaw, 0, 'YXZ')
       const prev = renderer.getRenderTarget()
       player.visible = false
       const shadows = renderer.shadowMap.autoUpdate

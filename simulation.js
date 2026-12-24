@@ -5,6 +5,7 @@ import { Climate } from './climate.js'
 import { City } from './city.js'
 import { Suspension } from './chassis.js'
 import { damageState, impactAt, accumulate } from './damage.js'
+import { extractRivalFeatures, inferSmartRival, expertRivalPolicy, RIVAL_INPUT_DIM } from './ml-rival.js'
 import { CatmullRomCurve3, Vector3 } from './vendor/three.module.min.js'
 export const clamp = (v, a, b) => Math.max(a, Math.min(v, b))
 export const wrap = (v, n) => ((v % n) + n) % n
@@ -26,9 +27,103 @@ export const tracks = [
 }))
 export const LAPS = 3
 export const DEFAULT_SENSITIVITY = 65
+export const DEFAULT_STEER_ANGLE = 33
+export const DEFAULT_WHEEL_DEG = 'auto'
+export const DEFAULT_STEER_ASSIST = true
+export const DEFAULT_RIVAL_STRENGTH = 100
+export const DEFAULT_RIVAL_COMP = 50
+export const DEFAULT_SMART_RIVAL = true
+
+const CIRCUIT_LANES = [-5.5, -2.75, 0, 2.75, 5.5]
+const TRAFFIC_CAR_LENGTH = 4.6
+
 export function random(seed) {
   return () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296
 }
+
+// Intelligent Driver Model (IDM) longitudinal acceleration with bumper-gap clamping.
+export function idmAccel(v, v0, gap, dv) {
+  const a = 2.6,
+    b = 3.8,
+    T = 1.15,
+    s0 = 2.4
+  const desired = Math.max(0.5, v0)
+  const free = 1 - Math.pow(Math.max(0, v) / desired, 4)
+  let interaction = 0
+  if (gap < 48) {
+    const safeGap = Math.max(0.35, gap)
+    const sStar = Math.max(0, s0 + v * T + (v * dv) / (2 * Math.sqrt(a * b)))
+    interaction = (sStar / safeGap) ** 2
+  }
+  return clamp(a * (free - interaction), -9, 3)
+}
+
+// Evaluate candidate lanes for circuit rivals without per-tick allocations.
+// Returns { lane, blocked, leadGap, leadSpeed } with hysteresis to prevent oscillation.
+export function pickCircuitLane(sim, c, curLine, comp, pOffset) {
+  const road = sim.road,
+    len = road.length,
+    halfLen = len * 0.5,
+    p = sim.p
+  const bend = angle(road.at(c.progress + 55).yaw - road.at(c.progress + 10).yaw)
+  const apexLane = clamp(Math.sign(bend) * Math.min(5.2, abs(bend) * 9), -5.2, 5.2)
+  const currentTarget = c.targetLane ?? c.lane
+  let bestLane = currentTarget,
+    bestScore = -Infinity,
+    currentScore = -Infinity
+  let minLeadGap = Infinity,
+    leadSpeed = Infinity
+
+  for (let li = 0; li < CIRCUIT_LANES.length; li++) {
+    const lane = CIRCUIT_LANES[li]
+    let score =
+      -abs(lane - apexLane) * (0.25 + 0.45 * comp) -
+      abs(lane - c.lane) * (0.35 * (1 - comp)) -
+      abs(lane - curLine) * 0.22
+    if (lane === currentTarget) score += 2.2
+
+    const checkCar = (o, oOffset) => {
+      const ds = wrap(o.progress - c.progress + halfLen, len) - halfLen
+      if (ds <= -6 || ds >= 48) return
+      const lat = abs(oOffset - lane)
+      if (lat < 3.0) {
+        if (ds < 7) score -= 140 * (1 - lat / 3.0)
+        else score -= (48 - ds) * (1.8 + 1.2 * comp) * (1 - lat / 3.0)
+      }
+      if (li === 0 && ds > 0 && ds < 28 && abs(oOffset - curLine) < 2.65) {
+        if (ds < minLeadGap) {
+          minLeadGap = ds
+          leadSpeed = o.speed
+        }
+      }
+    }
+    checkCar(p, pOffset)
+    for (let i = 0; i < sim.cars.length; i++) {
+      const o = sim.cars[i]
+      if (o === c || o.hidden) continue
+      const oOff = o.ml ? (o.trackOffset ?? o.line ?? 0) : (o.line ?? o.lane ?? 0)
+      checkCar(o, oOff)
+    }
+    if (lane === currentTarget) currentScore = score
+    if (score > bestScore) {
+      bestScore = score
+      bestLane = lane
+    }
+  }
+  const shouldSwitch = (c.laneHold || 0) <= 0 || bestScore > currentScore + 5
+  const chosen = shouldSwitch ? bestLane : currentTarget
+  if (chosen !== currentTarget) {
+    c.targetLane = chosen
+    c.laneHold = 0.65 - 0.25 * comp
+  }
+  return {
+    lane: chosen,
+    blocked: minLeadGap < 24,
+    leadGap: minLeadGap,
+    leadSpeed,
+  }
+}
+
 // Arc-length parametrization keeps vehicle speeds independent of control point spacing.
 function circuit(id) {
   const path =
@@ -78,10 +173,16 @@ function circuit(id) {
   const length = curve.getLength(),
     count = Math.ceil(length / 3),
     ds = length / count
+  const cells = new Map()
   const points = Array.from({ length: count }, (_, i) => {
     const { x, z } = curve.getPointAt(i / count),
       d = curve.getTangentAt(i / count)
-    return { x, z, yaw: atan2(d.x, -d.z), s: i * ds }
+    const q = { x, z, yaw: atan2(d.x, -d.z), s: i * ds }
+    const key = Math.floor(x / 48) * 10000 + Math.floor(z / 48)
+    let bucket = cells.get(key)
+    if (!bucket) cells.set(key, (bucket = []))
+    bucket.push(q)
+    return q
   })
   function at(s, offset = 0) {
     const f = wrap(s, length) / ds,
@@ -99,13 +200,21 @@ function circuit(id) {
   function nearest(x, z) {
     let min = Infinity,
       p
-    for (const a of points) {
-      const d = (x - a.x) ** 2 + (z - a.z) ** 2
-      if (d < min) {
-        min = d
-        p = a
+    const ix = Math.floor(x / 48),
+      iz = Math.floor(z / 48)
+    const scan = (list) => {
+      if (!list) return
+      for (const a of list) {
+        const d = (x - a.x) ** 2 + (z - a.z) ** 2
+        if (d < min) {
+          min = d
+          p = a
+        }
       }
     }
+    for (let i = -1; i <= 1; i++)
+      for (let j = -1; j <= 1; j++) scan(cells.get((ix + i) * 10000 + (iz + j)))
+    if (!p || min > 48 * 48) scan(points)
     const dx = x - p.x,
       dz = z - p.z
     return {
@@ -182,6 +291,12 @@ export class Simulation {
     this.cooldown = 0
     this.cars = []
     this.impact = 0
+    this.rivalStrength = DEFAULT_RIVAL_STRENGTH
+    this.rivalComp = DEFAULT_RIVAL_COMP
+    this.smartRival = DEFAULT_SMART_RIVAL
+    this.wheelRatio = this.race ? 3.14159 / 0.52 : 7.85398 / 0.58
+    this._mlFeatures = new Float32Array(RIVAL_INPUT_DIM)
+    this._nearCache = null
     this.p = {
       suspension: new Suspension(this.spec, this.race),
       damage: damageState(),
@@ -189,6 +304,8 @@ export class Simulation {
       side: 0,
       turn: 0,
       steer: 0,
+      steerDeg: 0,
+      wheelDeg: 0,
       gear: 1,
       rpm: this.spec.idle,
       shift: 0,
@@ -211,13 +328,40 @@ export class Simulation {
       for (let i = 0; i < 5; i++) {
         const progress = -5 - i * 8,
           lane = i % 2 ? 2.35 : -2.35
-        this.cars.push({
+        const car = {
           ...this.road.at(progress, lane),
           progress,
           lane,
+          line: lane,
+          targetLane: lane,
+          laneHold: 0,
           speed: 0,
           skill: 0.87 - i * 0.055,
-        })
+        }
+        if (i === 0) {
+          // Car 0 is the physics-driven ML Smart Rival (driven by the trained 2x32 MLP).
+          Object.assign(car, {
+            ml: true,
+            suspension: new Suspension(this.spec, true),
+            damage: damageState(),
+            side: 0,
+            turn: 0,
+            steer: 0,
+            gear: 1,
+            rpm: this.spec.idle,
+            shift: 0,
+            throttle: 0,
+            pedal: 0,
+            hand: 0,
+            ax: 0,
+            ay: 0,
+            trackOffset: lane,
+            offroad: false,
+            stuckTimer: 0,
+            reverseTimer: 0,
+          })
+        }
+        this.cars.push(car)
       }
       this.p.progress = -45
       Object.assign(this.p, this.road.at(-45, 2.35))
@@ -280,17 +424,117 @@ export class Simulation {
       this.city.addTraffic(this.cars)
     }
     this.locate()
+    this.prevP = {
+      wheels: Array.from({ length: 4 }, () => ({ height: 0, spin: 0, steer: 0 })),
+    }
+    this.snapInterpolation()
+  }
+  trackNearest(x, z) {
+    const c = this._nearCache
+    if (c && c.x === x && c.z === z) return c.res
+    const res = this.road.nearest(x, z)
+    this._nearCache = { x, z, res }
+    return res
+  }
+  capturePrev() {
+    const p = this.p,
+      s = p.suspension,
+      prev = this.prevP
+    prev.x = p.x
+    prev.y = p.y || 0
+    prev.z = p.z
+    prev.yaw = p.yaw
+    prev.grade = p.grade || 0
+    prev.bank = p.bank || 0
+    prev.slopeX = p.slopeX || 0
+    prev.slopeZ = p.slopeZ || 0
+    prev.steer = p.steer
+    prev.heave = s.heave
+    prev.pitch = s.pitch
+    prev.roll = s.roll
+    for (let i = 0; i < 4; i++) {
+      const w = s.wheels[i],
+        pw = prev.wheels[i]
+      pw.height = w.height
+      pw.spin = w.spin
+      pw.steer = w.steer
+    }
+    for (let i = 0; i < this.cars.length; i++) {
+      const c = this.cars[i]
+      let cp = c.prev
+      if (!cp) cp = c.prev = {}
+      cp.x = c.x
+      cp.y = c.y || 0
+      cp.z = c.z
+      cp.yaw = c.yaw
+      cp.hidden = !!c.hidden
+    }
+  }
+  snapInterpolation() {
+    this.capturePrev()
+  }
+  poseAt(alpha, out) {
+    const a = clamp(alpha ?? 1, 0, 1),
+      p = this.p,
+      prev = this.prevP,
+      s = p.suspension
+    const dx = p.x - prev.x,
+      dz = p.z - prev.z
+    const t = dx * dx + dz * dz > 225 ? 1 : a
+    out.x = prev.x + dx * t
+    out.y = prev.y + ((p.y || 0) - prev.y) * t
+    out.z = prev.z + dz * t
+    out.yaw = prev.yaw + angle(p.yaw - prev.yaw) * t
+    out.grade = prev.grade + ((p.grade || 0) - prev.grade) * t
+    out.bank = prev.bank + ((p.bank || 0) - prev.bank) * t
+    out.slopeX = prev.slopeX + ((p.slopeX || 0) - prev.slopeX) * t
+    out.slopeZ = prev.slopeZ + ((p.slopeZ || 0) - prev.slopeZ) * t
+    out.steer = prev.steer + (p.steer - prev.steer) * t
+    out.heave = prev.heave + (s.heave - prev.heave) * t
+    out.pitch = prev.pitch + (s.pitch - prev.pitch) * t
+    out.roll = prev.roll + (s.roll - prev.roll) * t
+    for (let i = 0; i < 4; i++) {
+      const w = s.wheels[i],
+        pw = prev.wheels[i],
+        ow = out.wheels[i]
+      ow.height = pw.height + (w.height - pw.height) * t
+      ow.spin = pw.spin + (w.spin - pw.spin) * t
+      ow.steer = pw.steer + (w.steer - pw.steer) * t
+      ow.compression = w.compression
+      ow.damage = w.damage
+    }
+    return out
+  }
+  carPoseAt(c, alpha, out) {
+    const a = clamp(alpha ?? 1, 0, 1),
+      prev = c.prev
+    if (!prev || prev.hidden !== !!c.hidden) {
+      out.x = c.x
+      out.y = c.y || 0
+      out.z = c.z
+      out.yaw = c.yaw
+      return out
+    }
+    const dx = c.x - prev.x,
+      dz = c.z - prev.z
+    const t = dx * dx + dz * dz > 225 ? 1 : a
+    out.x = prev.x + dx * t
+    out.y = prev.y + ((c.y || 0) - prev.y) * t
+    out.z = prev.z + dz * t
+    out.yaw = prev.yaw + angle(c.yaw - prev.yaw) * t
+    return out
   }
   reset() {
     this.challenges?.reset()
     let p = this.p
     if (this.race) Object.assign(p, this.road.at(p.progress))
     else Object.assign(p, this.city.recover(p))
-    p.speed = p.turn = p.side = p.steer = p.shift = p.slip = 0
+    p.speed = p.turn = p.side = p.steer = p.steerDeg = p.wheelDeg = p.shift = p.slip = 0
     p.gear = 1
     p.suspension.reset()
     p.damage = damageState()
     this.blocked = 0
+    this._nearCache = null
     this.locate()
     this.lastHit = null
     this.offroad = this.wrong = p.braking = false
@@ -307,6 +551,7 @@ export class Simulation {
       reverse: false,
       rpm: this.spec.idle,
     })
+    this.snapInterpolation()
   }
   gear(delta) {
     const { p, spec } = this,
@@ -317,15 +562,23 @@ export class Simulation {
     }
   }
   // Tire forces are expressed as acceleration at the centre of mass.
-  tick(dt, input, settings) {
+  tick(dt, input, settings = {}) {
     if (this.finished) return
+    this.capturePrev()
+    this._nearCache = null
+    this.rivalStrength = clamp(settings.rivalStrength ?? DEFAULT_RIVAL_STRENGTH, 50, 125)
+    this.rivalComp = clamp(settings.rivalComp ?? DEFAULT_RIVAL_COMP, 0, 100)
+    this.smartRival = settings.smartRival ?? DEFAULT_SMART_RIVAL
     this.climate.tick(dt, settings)
     const p = this.p,
       { mass, wheelbase: L, idle, red, caps, power, drag, grip } = this.spec
     const ease = (from, to, k) => from + (to - from) * -Math.expm1(-dt * k)
+    const gasIn = typeof input.gas === 'number' ? clamp(input.gas, 0, 1) : +!!input.gas
+    const brakeIn = typeof input.brake === 'number' ? clamp(input.brake, 0, 1) : +!!input.brake
+    const handIn = typeof input.hand === 'number' ? clamp(input.hand, 0, 1) : +!!input.hand
     if (this.countdown > 0) {
       this.countdown = Math.max(0, this.countdown - dt)
-      p.rpm = ease(p.rpm, input.gas ? red * 0.48 : idle, 9)
+      p.rpm = ease(p.rpm, gasIn > 0.05 ? red * (0.2 + 0.28 * gasIn) : idle, 9)
       return
     }
     this.time += dt
@@ -338,18 +591,18 @@ export class Simulation {
       speed = abs(u),
       kmh = speed * 3.6
     p.shift = Math.max(0, p.shift - dt)
-    if (settings.trans === 'auto' && !p.reverse) {
+    if ((settings.trans ?? 'auto') === 'auto' && !p.reverse) {
       if (kmh > caps[p.gear - 1] * 0.96) this.gear(1)
       else if (p.gear > 1 && kmh < caps[p.gear - 2] * 0.77) this.gear(-1)
     }
     // Reverse is selected deliberately, never just because an impact pushed us backwards.
-    p.reverseHold = input.brake && !input.gas && u < 0.18 && !p.shock ? p.reverseHold + dt : 0
+    p.reverseHold = brakeIn > 0.1 && gasIn < 0.05 && u < 0.18 && !p.shock ? p.reverseHold + dt : 0
     p.reverse = p.reverseHold > 0.24
-    const braking = (input.brake && !p.reverse) || (input.gas && u < -0.3)
-    const throttle = ((input.gas && u >= -0.3 && !braking) || p.reverse) && !p.shock
-    p.throttle = ease(p.throttle, +!!throttle, throttle ? 13 : 26)
-    p.pedal = ease(p.pedal, +!!braking, braking ? 19 : 30)
-    p.hand = ease(p.hand, +!!input.hand, input.hand ? 16 : 5.7)
+    const brakeCmd = !p.reverse ? (u < -0.3 ? Math.max(brakeIn, gasIn) : brakeIn) : 0
+    const gasCmd = p.shock ? 0 : p.reverse ? brakeIn : u >= -0.3 && brakeCmd <= 0.02 ? gasIn : 0
+    p.throttle = ease(p.throttle, gasCmd, gasCmd > 0.01 ? 13 : 26)
+    p.pedal = ease(p.pedal, brakeCmd, brakeCmd > 0.01 ? 19 : 30)
+    p.hand = ease(p.hand, handIn, handIn > 0.01 ? 16 : 5.7)
     p.braking = p.pedal > 0.07 || p.hand > 0.15
     const limit = p.reverse ? 43 : caps[p.gear - 1],
       ratio = kmh / limit
@@ -363,23 +616,41 @@ export class Simulation {
     const mu =
       grip * (1 - (this.tunnel ? 0 : this.climate.wet * 0.115)) * (this.track.id === 'tokyo' ? 0.94 : 1)
     const g = mu * (9.81 + down)
-    const demand = +!!input.right - +!!input.left,
-      sensitivity = clamp((settings.sens ?? DEFAULT_SENSITIVITY) / 50, 0.4, 2)
+    const hasAnalogSteer = typeof input.steer === 'number' && Number.isFinite(input.steer)
+    const demand = hasAnalogSteer ? clamp(input.steer, -1, 1) : +!!input.right - +!!input.left
+    const sensitivity = clamp((settings.sens ?? DEFAULT_SENSITIVITY) / 50, 0.4, 2)
+    const angleScale = clamp((settings.steerAngle ?? DEFAULT_STEER_ANGLE) / DEFAULT_STEER_ANGLE, 24 / 33, 42 / 33)
+    const baseLock = (this.race ? 0.52 : 0.58) * angleScale
+    const capLock = Math.max(0.64, baseLock * 1.1)
+    const lockToLock =
+      settings.wheelDeg && settings.wheelDeg !== 'auto'
+        ? clamp(+settings.wheelDeg, 180, 1080)
+        : this.race
+          ? 360
+          : 900
+    this.wheelRatio = ((lockToLock * Math.PI) / 360) / baseLock
+    const assistOn = settings.steerAssist ?? DEFAULT_STEER_ASSIST
     const beta = Math.atan2(v, Math.max(speed, 4))
     // Filter digital directions, but allow a faster change of lock when catching a slide.
-    const maxLock = Math.min(0.64, (this.race ? 0.52 : 0.58) / (1 + speed ** 2 / (this.race ? 158 : 96)))
-    const counter = clamp((abs(beta) - 0.055) * 4, 0, 1) * (u > 4 ? 1 : 0)
-    const assist = clamp(beta * 0.74, -0.43, 0.43) * counter * (1 - p.hand * 0.76)
+    const maxLock = Math.min(capLock, baseLock / (1 + speed ** 2 / (this.race ? 158 : 96)))
+    const counter = assistOn ? clamp((abs(beta) - 0.055) * 4, 0, 1) * (u > 4 ? 1 : 0) : 0
+    const assist = assistOn ? clamp(beta * 0.74, -0.43, 0.43) * counter * (1 - p.hand * 0.76) : 0
     // Keep short taps usable at speed. A reversal crosses centre sooner
     // without jumping directly from full left lock to full right lock.
     const fast = clamp((speed - 22) / 32, 0, 1)
     // Preserve the parking turning circle and ramp in the extra lock as the car pulls away.
     const rolling = clamp((speed - 3) / 7, 0, 1)
-    const gain = 1 + (sensitivity - 1) * (0.52 - 0.24 * fast) * rolling
-    const steering = clamp(demand * maxLock * gain + assist, -0.64, 0.64)
+    const gain = hasAnalogSteer ? 1 : 1 + (sensitivity - 1) * (0.52 - 0.24 * fast) * rolling
+    const steering = clamp(demand * maxLock * gain + assist, -capLock, capLock)
     const reversing = demand * p.steer < 0
-    const response = demand ? 5.45 + 2.65 * sensitivity + (reversing ? 3 : 0) - 0.7 * fast : 12.5
+    const response = hasAnalogSteer
+      ? 24
+      : demand
+        ? 5.45 + 2.65 * sensitivity + (reversing ? 3 : 0) - 0.7 * fast
+        : 12.5
     p.steer = ease(p.steer, steering, response + counter * 6)
+    p.steerDeg = (p.steer * 180) / Math.PI
+    p.wheelDeg = p.steerDeg * this.wheelRatio
     // Resolve longitudinal and lateral forces at each loaded contact patch.
     // The rear differential can redistribute torque up to the available grip.
     const engine = (((power / mass) * 3.6) / limit) * (0.91 + 0.28 * sin(Math.min(1, ratio) * Math.PI))
@@ -407,7 +678,7 @@ export class Simulation {
     for (const w of wheels) {
       const front = !w.axle
       // Ackermann geometry: both front wheels follow their own turning radius.
-      const steer = (front ? Math.atan(lock / (1 - (w.x * lock) / L)) : 0) + w.toe
+      const steer = (front ? Math.atan(lock / Math.max(0.25, 1 - (w.x * lock) / L)) : 0) + w.toe
       const vx = u - p.turn * w.x
       const slip = Math.atan((v - p.turn * w.z) / Math.max(abs(vx), 3.5)) - steer * clamp(vx / 3.5, -1, 1)
       const cap = (w.grip * mu) / mass
@@ -453,7 +724,7 @@ export class Simulation {
       p.turn += ((u * Math.tan(p.steer)) / L - p.turn) * k
       p.side += (p.turn * wheels[2].z - p.side) * k
     }
-    if (abs(p.speed) < 0.025 && !throttle) p.speed = 0
+    if (abs(p.speed) < 0.025 && gasCmd <= 0.01) p.speed = 0
     p.ax = ease(p.ax, ax, 10)
     p.ay = ease(p.ay, ay, 10)
     if (this.blocked > 0.4 && demand && p.throttle > 0.25) {
@@ -464,6 +735,7 @@ export class Simulation {
     p.slip = rearSlip * Math.min(1, speed / 6)
     p.x += (sin(p.yaw) * p.speed + cos(p.yaw) * p.side) * dt
     p.z += (-cos(p.yaw) * p.speed + sin(p.yaw) * p.side) * dt
+    this._nearCache = null
     this.travel += hypot(speed, v) * dt
     this.others(dt)
     this.atWall = false
@@ -480,6 +752,201 @@ export class Simulation {
       this.cooldown = 0.19
       this.hit?.(this.impact, this.contact)
     }
+  }
+  // Real vehicle physics step for the ML-driven Smart Rival on circuits (same dynamics as player).
+  stepSmartRival(c, dt, laneInfo, strength, comp, policyOverride = null) {
+    const { mass, wheelbase: L, idle, red, caps, power, drag, grip } = this.spec
+    const ease = (from, to, k) => from + (to - from) * -Math.expm1(-dt * k)
+    const ref = this.road.nearest(c.x, c.z)
+    c.trackOffset = ref.offset
+    c.line = ref.offset
+    const rbScale = comp * 2
+    const rubber = 1 + clamp((this.p.progress - c.progress) / 600, -0.06 * rbScale, 0.08 * rbScale)
+    const paceScale = clamp(strength * rubber * (0.93 + 0.12 * comp), 0.55, 1.22)
+    let trafficBrake = 0
+    if (laneInfo.blocked && laneInfo.leadGap < 22) {
+      const closing = Math.max(0, c.speed - laneInfo.leadSpeed)
+      trafficBrake = clamp((22 - laneInfo.leadGap) / 16 + closing / 28, 0, 1)
+    }
+    extractRivalFeatures(this._mlFeatures, this, c, ref, laneInfo.lane, paceScale, trafficBrake)
+    let ctrl = policyOverride
+      ? policyOverride(this, c, ref, laneInfo.lane, paceScale, trafficBrake, this._mlFeatures)
+      : inferSmartRival(this._mlFeatures) ||
+        expertRivalPolicy(this, c, ref, laneInfo.lane, paceScale, trafficBrake)
+
+    // Unstick safeguard if pinned against a barrier after a hard ram.
+    const headingErr = angle(ref.yaw - c.yaw)
+    if (abs(c.speed) < 1.5 && abs(ref.offset) > 8.5) c.stuckTimer = (c.stuckTimer || 0) + dt
+    else c.stuckTimer = Math.max(0, (c.stuckTimer || 0) - dt * 2)
+    if (c.stuckTimer > 1.1) {
+      c.reverseTimer = 0.65
+      c.stuckTimer = 0
+    }
+    let reversing = false
+    if ((c.reverseTimer || 0) > 0) {
+      c.reverseTimer = Math.max(0, c.reverseTimer - dt)
+      reversing = true
+      ctrl = { steer: ref.offset > 0 ? 0.8 : -0.8, gas: 0, brake: 0.7 }
+    } else if (abs(headingErr) > 2.2 && abs(c.speed) < 8) {
+      ctrl = { steer: headingErr > 0 ? 1 : -1, gas: 0.45, brake: 0 }
+    }
+
+    const u = c.speed,
+      v = c.side || 0,
+      speed = abs(u),
+      kmh = speed * 3.6
+    c.shift = Math.max(0, (c.shift || 0) - dt)
+    if (!reversing) {
+      if (kmh > caps[c.gear - 1] * 0.96 && c.gear < caps.length && !c.shift) {
+        c.gear++
+        c.shift = 0.065
+      } else if (c.gear > 1 && kmh < caps[c.gear - 2] * 0.77 && !c.shift) {
+        c.gear--
+        c.shift = 0.065
+      }
+    }
+    const throttleCap = paceScale < 0.98 ? clamp(0.35 + 0.65 * paceScale, 0.45, 1) : 1
+    const gasCmd = reversing ? ctrl.brake : clamp(ctrl.gas * throttleCap, 0, 1)
+    const brakeCmd = reversing ? 0 : clamp(ctrl.brake, 0, 1)
+    c.throttle = ease(c.throttle || 0, gasCmd, gasCmd > 0.01 ? 13 : 26)
+    c.pedal = ease(c.pedal || 0, brakeCmd, brakeCmd > 0.01 ? 19 : 30)
+    c.braking = c.pedal > 0.07
+    const limit = reversing ? 43 : caps[c.gear - 1],
+      ratio = kmh / limit
+    const clutch = c.shift ? 0 : 1
+    c.rpm = ease(c.rpm || idle, Math.max(idle, c.throttle * red * 0.29, Math.min(1, ratio) * red), 13)
+
+    const cleanDown = 0.00215 * speed ** 2
+    const down = cleanDown * (c.damage?.aero ?? 1)
+    // Sample track curb/off-road directly for the physics rival.
+    const sus = c.suspension
+    const ca = cos(c.yaw),
+      sa = sin(c.yaw),
+      da = c.yaw - ref.yaw
+    for (const w of sus.wheels) {
+      const off = ref.offset + w.x * cos(da) - w.mountZ * sin(da)
+      w.curb = abs(off) > 8.92 && abs(off) < 9.77
+      w.off = abs(off) >= 9.77
+      w.terrain = w.curb ? 0.03 : w.off ? -0.025 : 0
+    }
+    sus.normalAccel = 0
+    sus.integrate(dt, c.ax || 0, c.ay || 0, mass * down, 0)
+
+    const gripBoost = clamp(0.92 + 0.14 * paceScale, 0.95, 1.14)
+    const mu = grip * (1 - this.climate.wet * 0.115) * gripBoost
+    const g = mu * (9.81 + down)
+    const maxLock = Math.min(0.64, 0.52 / (1 + (speed * speed) / 260))
+    const beta = Math.atan2(v, Math.max(speed, 4))
+    const counter = clamp((abs(beta) - 0.055) * 4, 0, 1) * (u > 4 ? 1 : 0)
+    const assist = clamp(beta * 0.74, -0.43, 0.43) * counter
+    const steering = clamp(clamp(ctrl.steer, -1, 1) * maxLock + assist, -0.64, 0.64)
+    c.steer = ease(c.steer || 0, steering, 22 + counter * 6)
+
+    const powerScale = clamp(0.35 + 0.65 * paceScale, 0.45, 1.18)
+    const engine =
+      (((power * powerScale) / mass) * 3.6 / limit) * (0.91 + 0.28 * sin(Math.min(1, ratio) * Math.PI))
+    const requested =
+      (c.damage?.power ?? 1) * c.throttle * clutch * (reversing ? -4.3 : engine) * clamp((1 - ratio) * 45, 0, 1)
+    const wheels = sus.wheels,
+      lock = Math.tan(c.steer)
+    const rearLimit = ((wheels[2].grip + wheels[3].grip) * mu) / mass
+    const thrust = clamp(requested, -rearLimit, rearLimit)
+    const resistance =
+      ((drag + (c.damage?.drag || 0)) * u * u) / mass +
+      0.14 +
+      (0.33 + speed * 0.018) * (1 - c.throttle) +
+      (c.offroad ? 3 : 0)
+    const tire = (slip, cap, stiffness) =>
+      -cap * Math.tanh(stiffness * slip) * (1 - 0.16 * clamp((abs(slip) - 0.14) * 2, 0, 1))
+    let ax = -Math.sign(u) * Math.min(speed / dt, resistance),
+      ay = 0,
+      yawTorque = 0
+    const brakeRequest = Math.min(Math.max(0, speed / dt - resistance), g * Math.min(0.99, c.pedal * 0.98))
+    for (const w of wheels) {
+      const front = !w.axle
+      const steer = (front ? Math.atan(lock / Math.max(0.25, 1 - (w.x * lock) / L)) : 0) + w.toe
+      const vx = u - c.turn * w.x
+      const slip = Math.atan((v - c.turn * w.z) / Math.max(abs(vx), 3.5)) - steer * clamp(vx / 3.5, -1, 1)
+      const cap = (w.grip * mu) / mass
+      const braking = Math.min(cap, brakeRequest * (front ? 0.575 : 0.425) * 0.5)
+      const drive = front || !rearLimit ? 0 : (thrust * cap) / rearLimit
+      let longitudinal = drive - Math.sign(u) * braking
+      let lateral = tire(slip, cap, front ? 10.8 : 11.6)
+      const total = hypot(longitudinal, lateral)
+      if (total > cap) {
+        longitudinal *= cap / total
+        lateral *= cap / total
+      }
+      const fx = longitudinal * cos(steer) - lateral * sin(steer)
+      const fy = lateral * cos(steer) + longitudinal * sin(steer)
+      ax += fx
+      ay += fy
+      yawTorque += -w.z * fy - w.x * fx
+    }
+    const restoring = counter * beta * 3.1
+    const damp = 1.82 + counter * 2.3
+    c.turn = clamp(c.turn + dt * (yawTorque / (0.245 * L * L) - c.turn * damp + restoring), -2.7, 2.7)
+    const dYaw = c.turn * dt,
+      forward = u + dt * ax,
+      lateral = v + dt * ay
+    c.speed = cos(dYaw) * forward + sin(dYaw) * lateral
+    c.side = cos(dYaw) * lateral - sin(dYaw) * forward
+    if (speed < 4) {
+      const k = (1 - speed / 4) * Math.min(dt * 24, 1)
+      c.turn += ((u * Math.tan(c.steer)) / L - c.turn) * k
+      c.side += (c.turn * wheels[2].z - c.side) * k
+    }
+    if (abs(c.speed) < 0.025 && gasCmd <= 0.01) c.speed = 0
+    c.ax = ease(c.ax || 0, ax, 10)
+    c.ay = ease(c.ay || 0, ay, 10)
+    c.yaw += dYaw
+    c.x += (sin(c.yaw) * c.speed + cos(c.yaw) * c.side) * dt
+    c.z += (-cos(c.yaw) * c.speed + sin(c.yaw) * c.side) * dt
+
+    // Track boundary walls & progress tracking for the physics rival.
+    const nextRef = this.road.nearest(c.x, c.z),
+      len = this.road.length
+    const delta = (angle(((nextRef.s - c.progress) * Math.PI * 2) / len) * len) / (Math.PI * 2)
+    c.progress += delta
+    c.trackOffset = nextRef.offset
+    c.line = nextRef.offset
+    c.offroad = abs(nextRef.offset) > 9.4
+    const edge = 13.74 - 0.96 * abs(cos(c.yaw - nextRef.yaw)) - 2.66 * abs(sin(c.yaw - nextRef.yaw))
+    if (abs(nextRef.offset) > edge) {
+      const sign = -Math.sign(nextRef.offset)
+      const nx = sign * cos(nextRef.yaw),
+        nz = sign * sin(nextRef.yaw),
+        depth = abs(nextRef.offset) - edge
+      c.x += nx * depth
+      c.z += nz * depth
+      const f = nx * sin(c.yaw) - nz * cos(c.yaw),
+        r = nx * cos(c.yaw) + nz * sin(c.yaw)
+      const closing = -(c.speed * f + c.side * r)
+      if (closing > 0) {
+        const tangent = c.speed * r - c.side * f
+        const slide = Math.sign(tangent) * Math.max(0, abs(tangent) - 0.29 * closing)
+        c.speed = r * slide
+        c.side = -f * slide
+        c.turn *= clamp(1 - closing * 0.09, 0.2, 0.98)
+      }
+    }
+    // Gentle separation from rail rivals so the physics Smart Rival doesn't overlap them.
+    for (let i = 0; i < this.cars.length; i++) {
+      const o = this.cars[i]
+      if (o === c || o.hidden) continue
+      const dx = c.x - o.x,
+        dz = c.z - o.z
+      if (dx * dx + dz * dz < 16) {
+        const d = hypot(dx, dz) || 0.01
+        if (d < 3.4) {
+          const push = (3.4 - d) * 0.5
+          c.x += (dx / d) * push
+          c.z += (dz / d) * push
+          if (c.speed > o.speed) c.speed = Math.max(o.speed * 0.95, c.speed - 4 * dt)
+        }
+      }
+    }
+    if (c.progress >= LAPS * len && !c.finish) c.finish = this.time
   }
   // A static wall absorbs closing velocity. Only tangential velocity survives, less scrape friction.
   wall(nx, nz, depth) {
@@ -554,18 +1021,26 @@ export class Simulation {
     }
     const f = nx * pf[0] + nz * pf[1],
       r = nz * pf[0] - nx * pf[1],
-      other = nx * cf[0] + nz * cf[1]
-    const closing = c.speed * other + (c.vx || 0) * nx + (c.vz || 0) * nz - p.speed * f - p.side * r
+      other = nx * cf[0] + nz * cf[1],
+      otherR = nz * cf[0] - nx * cf[1]
+    const cVelN = c.ml
+      ? c.speed * other + (c.side || 0) * otherR
+      : c.speed * other + (c.vx || 0) * nx + (c.vz || 0) * nz
+    const closing = cVelN - p.speed * f - p.side * r
     const share = this.race ? 0.5 : 1450 / (this.spec.mass + 1450)
     p.x += nx * depth * share
     p.z += nz * depth * share
-    c.ox = (c.ox || 0) - nx * depth * (1 - share)
-    c.oz = (c.oz || 0) - nz * depth * (1 - share)
     c.x -= nx * depth * (1 - share)
     c.z -= nz * depth * (1 - share)
-    c.contact = 0.55
-    c.vx ??= 0
-    c.vz ??= 0
+    if (!c.ml) {
+      c.ox = (c.ox || 0) - nx * depth * (1 - share)
+      c.oz = (c.oz || 0) - nz * depth * (1 - share)
+      c.contact = 0.55
+      c.vx ??= 0
+      c.vz ??= 0
+    } else {
+      c.contact = 0.2
+    }
     if (closing <= 0) return
     const impulse = share * closing
     p.speed += f * impulse
@@ -574,9 +1049,15 @@ export class Simulation {
     p.turn = clamp(p.turn * 0.7 - lever * impulse * 0.038, -1.3, 1.3)
     const transferred = (1 - share) * closing
     const previous = c.speed
-    c.speed = Math.max(0, c.speed - other * transferred)
-    c.vx = (c.vx || 0) - nx * transferred + (previous - c.speed) * cf[0]
-    c.vz = (c.vz || 0) - nz * transferred + (previous - c.speed) * cf[1]
+    if (c.ml) {
+      c.speed -= other * transferred
+      c.side = (c.side || 0) - otherR * transferred
+      c.turn = clamp((c.turn || 0) * 0.7 + lever * transferred * 0.038, -1.5, 1.5)
+    } else {
+      c.speed = Math.max(0, c.speed - other * transferred)
+      c.vx = (c.vx || 0) - nx * transferred + (previous - c.speed) * cf[0]
+      c.vz = (c.vz || 0) - nz * transferred + (previous - c.speed) * cf[1]
+    }
     // Midpoint of the overlapping intervals on the tangent to the contact plane.
     const tx = -nz,
       tz = nx
@@ -616,7 +1097,7 @@ export class Simulation {
   boundaries() {
     const p = this.p
     if (this.race) {
-      const { s, offset, yaw } = this.road.nearest(p.x, p.z),
+      const { s, offset, yaw } = this.trackNearest(p.x, p.z),
         len = this.road.length
       const delta = (angle(((s - p.progress) * Math.PI * 2) / len) * len) / (Math.PI * 2)
       p.progress += delta
@@ -635,51 +1116,107 @@ export class Simulation {
   }
   others(dt) {
     const p = this.p
-    const offset = this.race ? this.road.nearest(p.x, p.z).offset : 0
+    const offset = this.race ? this.trackNearest(p.x, p.z).offset : 0
+    const strength = clamp(this.rivalStrength / 100, 0.5, 1.25)
+    const comp = clamp(this.rivalComp / 100, 0, 1)
+    const rbScale = comp * 2
+    const pVx = sin(p.yaw) * p.speed + cos(p.yaw) * p.side
+    const pVz = -cos(p.yaw) * p.speed + sin(p.yaw) * p.side
+
     for (const c of this.cars) {
       if (c.hidden) continue
       const incomingSpeed = c.speed
       c.contact = Math.max(0, (c.contact || 0) - dt)
       if (this.race) {
-        let target = 82 * c.skill
-        for (let d = 0; d <= 135; d += 15) {
-          const k =
-            abs(angle(this.road.at(c.progress + d + 10).yaw - this.road.at(c.progress + d - 10).yaw)) / 20
-          target = Math.min(target, Math.sqrt((15 / (k + 0.0005)) * c.skill * c.skill + 28 * d))
+        c.laneHold = Math.max(0, (c.laneHold || 0) - dt)
+        const curLine = c.ml ? (c.trackOffset ?? c.line ?? c.lane) : (c.line ?? c.lane)
+        const laneInfo = pickCircuitLane(this, c, curLine, comp, offset)
+        if (c.ml && this.smartRival) {
+          this.stepSmartRival(c, dt, laneInfo, strength, comp)
+        } else {
+          const effSkill = clamp(c.skill * strength, 0.45, 1.12)
+          const rubber = 1 + clamp((p.progress - c.progress) / 600, -0.06 * rbScale, 0.08 * rbScale)
+          let target = 82 * effSkill * rubber
+          const cornerFactor = 15 + 3.2 * (comp - 0.5)
+          for (let d = 0; d <= 135; d += 15) {
+            const k =
+              abs(angle(this.road.at(c.progress + d + 10).yaw - this.road.at(c.progress + d - 10).yaw)) / 20
+            target = Math.min(
+              target,
+              Math.sqrt((cornerFactor / (k + 0.0005)) * effSkill * effSkill + (28 + 4 * comp) * d),
+            )
+          }
+          target *= 1 - 0.09 * this.climate.wet
+          if (laneInfo.blocked) {
+            const bumper = Math.max(0.5, laneInfo.leadGap - 5.4)
+            if (bumper < 14) {
+              target = Math.min(target, Math.max(0, laneInfo.leadSpeed - Math.max(0, 10 - bumper) * 1.4))
+            }
+          }
+          const laneRate = (5.5 + 3.0 * comp) * dt
+          c.line = curLine + clamp(laneInfo.lane - curLine, -laneRate, laneRate)
+          if (c.contact) target = 0
+          const maxAccel = Math.min(10 * strength, (570 * strength) / Math.max(c.speed, 1))
+          c.speed = Math.max(0, c.speed + clamp(target - c.speed, -20 * dt, maxAccel * dt))
+          c.progress += c.speed * dt
+          const visualLine = clamp(c.line + 0.45 * sin(c.progress * 0.022), -6.8, 6.8)
+          Object.assign(c, this.road.at(c.progress, visualLine))
+          if (c.progress >= LAPS * this.road.length && !c.finish) c.finish = this.time
+          c.braking = incomingSpeed - c.speed > dt * 1.5 || c.contact > 0
         }
-        const gap = p.progress - c.progress
-        const avoid = gap > 0 && gap < 30 && hypot(c.x - p.x, c.z - p.z) < 30
-        const lane = avoid && abs(offset - c.lane) < 2.8 ? (offset < 0 ? 3.7 : -3.7) : c.lane
-        c.line = (c.line ?? c.lane) + clamp(lane - (c.line ?? c.lane), -6 * dt, 6 * dt)
-        if (c.contact) target = 0
-        c.speed += clamp(target - c.speed, -20 * dt, Math.min(10, 570 / Math.max(c.speed, 1)) * dt)
-        c.progress += c.speed * dt
-        Object.assign(c, this.road.at(c.progress, c.line + 0.67 * sin(c.progress * 0.022)))
-        if (c.progress >= LAPS * this.road.length && !c.finish) c.finish = this.time
-      } else if (c.rival != null) rivalTick(this, c, dt)
-      else {
+      } else if (c.rival != null) {
+        rivalTick(this, c, dt)
+        c.braking = incomingSpeed - c.speed > dt * 1.5 || c.contact > 0
+      } else {
+        // Throttle distant roaming traffic (>250 m from player) to 10 Hz when clear of collisions.
+        const distSq = (c.x - p.x) ** 2 + (c.z - p.z) ** 2
+        let stepDt = dt
+        if (distSq > 250 * 250 && c.contact <= 0 && !c.ox && !c.oz) {
+          c.farDt = (c.farDt || 0) + dt
+          if (c.farDt < 0.1) continue
+          stepDt = Math.min(c.farDt, 0.1)
+          c.farDt = 0
+        } else if (c.farDt) {
+          stepDt = Math.min(dt + c.farDt, 0.1)
+          c.farDt = 0
+        }
         const x = sin(c.yaw),
           z = -cos(c.yaw)
-        let target = c.cruise
-        const check = (other) => {
+        let minGap = Infinity,
+          leadDv = 0
+        const check = (other, isPlayer) => {
           const dx = other.x - c.x,
             dz = other.z - c.z
-          if (abs(dx) > 28 || abs(dz) > 28) return
+          if (abs(dx) > 48 || abs(dz) > 48) return
           const ahead = dx * x + dz * z
-          if (ahead > 0 && abs(dx * z - dz * x) < 2.12)
-            target = Math.min(target, Math.max(0, (ahead - 5) * 0.93))
+          if (ahead > 0 && abs(dx * z - dz * x) < 2.12) {
+            const bumperGap = ahead - TRAFFIC_CAR_LENGTH
+            if (bumperGap < minGap) {
+              minGap = bumperGap
+              const ovx = isPlayer ? pVx : sin(other.yaw) * other.speed
+              const ovz = isPlayer ? pVz : -cos(other.yaw) * other.speed
+              const leadProj = ovx * x + ovz * z
+              leadDv = c.speed - leadProj
+            }
+          }
         }
-        check(p)
+        check(p, true)
         if (c.country) {
-          for (const other of c.laneTraffic) if (other !== c) check(other)
-        } else
-          for (const other of this.cars) if (other !== c && !other.hidden && !other.country) check(other)
-        if (c.contact) target = 0
-        c.speed += clamp(target - c.speed, -9 * dt, 3 * dt)
-        c.follow(c, dt)
+          for (const other of c.laneTraffic) if (other !== c) check(other, false)
+        } else {
+          for (const other of this.cars)
+            if (other !== c && !other.hidden && !other.country) check(other, false)
+        }
+        if (c.contact > 0) {
+          c.speed = Math.max(0, c.speed - 9 * stepDt)
+        } else {
+          const acc = idmAccel(c.speed, c.cruise, minGap, leadDv)
+          c.speed = Math.max(0, c.speed + acc * stepDt)
+        }
+        c.follow(c, stepDt)
+        c.braking = incomingSpeed - c.speed > stepDt * 1.5 || c.contact > 0
       }
-      c.braking = incomingSpeed - c.speed > dt * 1.5 || c.contact > 0
-      if (c.ox !== undefined) {
+      if (!c.ml && c.ox !== undefined) {
         const recovery = c.contact ? 1 : Math.exp(-dt * 1.5)
         c.ox = clamp((c.ox + c.vx * dt) * recovery, -4, 4)
         c.oz = clamp((c.oz + c.vz * dt) * recovery, -4, 4)
@@ -688,7 +1225,9 @@ export class Simulation {
         c.x += c.ox
         c.z += c.oz
       }
-      if (hypot(c.x - p.x, c.z - p.z) < 5.8) this.collide(c)
+      const cdx = c.x - p.x,
+        cdz = c.z - p.z
+      if (cdx * cdx + cdz * cdz < 5.8 * 5.8) this.collide(c)
     }
   }
   get position() {

@@ -4,6 +4,7 @@ import { bodyDamage } from './deformation.js'
 import { roadCar, opponents } from './garage.js'
 import { Optics } from './optics.js'
 import * as T from './vendor/three.module.min.js'
+import { mergeGeometries } from './vendor/BufferGeometryUtils.js'
 import { environment } from './scenery.js'
 import { vehicle, shell, mesh, texture, basic, radial } from './vehicles.js'
 import { angle, random, clamp } from './simulation.js'
@@ -42,111 +43,187 @@ function reflections(night, rnd) {
   cube.needsUpdate = true
   return cube
 }
+function toPart(src, x, y, z, sx = 1, sy = 1, sz = 1, rz = 0) {
+  const g = src.index ? src.toNonIndexed() : src.clone()
+  g.deleteAttribute('uv')
+  if (rz) g.rotateZ(rz)
+  g.scale(sx, sy, sz)
+  g.translate(x, y, z)
+  if (!g.attributes.normal) g.computeVertexNormals()
+  return g
+}
+function shellPart(sections) {
+  const tmp = new T.Group()
+  const m = shell(tmp, null, sections)
+  const g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry
+  g.deleteAttribute('uv')
+  if (g !== m.geometry) m.geometry.dispose()
+  if (!g.attributes.normal) g.computeVertexNormals()
+  return g
+}
 async function traffic(sim, scene) {
   const make = await opponents(sim.race).catch(() => null)
   const detailed = []
-  const items = [],
-    box = new T.BoxGeometry(),
-    tire = new T.CylinderGeometry(0.34, 0.34, 0.305, 12)
-  const black = new T.MeshLambertMaterial({ color: 0x141622 }),
-    glass = basic(0x122036),
-    red = basic(0xff2323),
-    light = basic(0xedffff)
   const colors = [0xed3442, 0xffb42e, 0x13c6b2, 0x2649ed, 0xe5e9f0, 0x393749, 0x555368]
-  const mat = colors.map((color) => new T.MeshPhongMaterial({ color }))
-  sim.cars.forEach((car, i) => {
-    const g = new T.Group()
-    scene.add(g)
-    items.push(g)
-    if (make) {
-      const car = make(colors[i % 7])
-      car.deform = bodyDamage(car)
-      detailed.push(car)
-      scene.add(car)
+  const smartHex = 0x1cf2ff
+  const smartColor = new T.Color(smartHex)
+  const carColors = sim.cars.map((c, i) => new T.Color(colors[i % 7]))
+  if (make) {
+    sim.cars.forEach((c, i) => {
+      const model = make(c.ml ? smartHex : colors[i % 7])
+      model.deform = bodyDamage(model)
+      model.visible = false
+      detailed.push(model)
+      scene.add(model)
+    })
+  }
+  // Merge low-detail distant car parts into shared InstancedMesh batches (4-5 draw calls total).
+  const box = new T.BoxGeometry(),
+    tire = new T.CylinderGeometry(0.34, 0.34, 0.305, 12)
+  const buckets = { paint: [], black: [], glass: [], red: [], light: [] }
+  const b = (k, x, y, z, w, h, d) => buckets[k].push(toPart(box, x, y, z, w, h, d))
+  const f = sim.race
+  for (const s of [-1, 1]) {
+    for (const j of [-1, 1])
+      buckets.black.push(toPart(tire, s * 0.824, 0.34, j * (f ? 1.72 : 1.31), 1, 1, 1, Math.PI / 2))
+    if (!f) {
+      b('light', 0.631 * s, 0.63, -2.116, 0.415, 0.154, 0.028)
+      b('red', 0.617 * s, 0.64, 2.112, 0.484, 0.15, 0.022)
     }
-    const b = (m, x, y, z, w, h, d) => mesh(g, box, m, x, y, z).scale.set(w, h, d)
-    const f = sim.race,
-      paint = mat[i % 7]
-    for (const s of [-1, 1]) {
-      for (const j of [-1, 1])
-        mesh(g, tire, black, s * 0.824, 0.34, j * (f ? 1.72 : 1.31)).rotation.z = Math.PI / 2
-      if (!f) {
-        b(light, 0.631 * s, 0.63, -2.116, 0.415, 0.154, 0.028)
-        b(red, 0.617 * s, 0.64, 2.112, 0.484, 0.15, 0.022)
-      }
-    }
-    if (f) {
-      b(black, 0, 0.17, 0, 1.61, 0.13, 3.7)
-      shell(g, paint, [
+  }
+  if (f) {
+    b('black', 0, 0.17, 0, 1.61, 0.13, 3.7)
+    buckets.paint.push(
+      shellPart([
         [-2.6, 0.15, 0.21, 0.3],
         [-0.46, 0.34, 0.16, 0.68],
         [0.44, 0.42, 0.16, 0.98],
         [1.95, 0.19, 0.18, 0.46],
-      ])
-      shell(g, paint, [
+      ]),
+      shellPart([
         [-0.74, 0.59, 0.18, 0.55],
         [-0.55, 0.824, 0.17, 0.66],
         [0.58, 0.78, 0.17, 0.62],
         [1.47, 0.33, 0.17, 0.37],
-      ])
-      b(black, 0, 0.68, 0.167, 0.466, 0.275, 0.65)
-      b(paint, 0, 0.789, 0.46, 0.343, 0.596, 0.415)
-      b(black, 0, 0.617, 1.98, 0.21, 0.755, 0.133)
-      b(paint, 0, 0.91, 2.172, 1.27, 0.245, 0.43)
-      b(black, 0, 0.153, -2.359, 1.88, 0.14, 0.49)
-      b(red, 0, 0.366, 2.083, 0.123, 0.153, 0.12)
-      b(black, 0, 0.78, 2.16, 1.24, 0.062, 0.34)
-      b(light, 0, 0.955, 2.393, 0.66, 0.043, 0.012)
-      for (const s of [-1, 1]) {
-        b(black, s * 0.593, 0.848, 2.151, 0.037, 0.417, 0.46)
-        b(black, 0, 0.35, s * 1.72, 1.64, 0.036, 0.31)
-      }
-    } else {
-      shell(g, paint, [
+      ]),
+    )
+    b('black', 0, 0.68, 0.167, 0.466, 0.275, 0.65)
+    b('paint', 0, 0.789, 0.46, 0.343, 0.596, 0.415)
+    b('black', 0, 0.617, 1.98, 0.21, 0.755, 0.133)
+    b('paint', 0, 0.91, 2.172, 1.27, 0.245, 0.43)
+    b('black', 0, 0.153, -2.359, 1.88, 0.14, 0.49)
+    b('red', 0, 0.366, 2.083, 0.123, 0.153, 0.12)
+    b('black', 0, 0.78, 2.16, 1.24, 0.062, 0.34)
+    b('light', 0, 0.955, 2.393, 0.66, 0.043, 0.012)
+    for (const s of [-1, 1]) {
+      b('black', s * 0.593, 0.848, 2.151, 0.037, 0.417, 0.46)
+      b('black', 0, 0.35, s * 1.72, 1.64, 0.036, 0.31)
+    }
+  } else {
+    buckets.paint.push(
+      shellPart([
         [-2.11, 0.832, 0.19, 0.717],
         [-1.56, 0.934, 0.15, 0.842],
         [0.44, 0.94, 0.14, 0.91],
         [1.68, 0.945, 0.17, 0.928],
         [2.11, 0.869, 0.218, 0.866],
-      ])
-      shell(g, glass, [
+      ]),
+    )
+    buckets.glass.push(
+      shellPart([
         [-1.39, 0.83, 0.76, 0.85],
         [-0.54, 0.788, 0.78, 1.356],
         [0.63, 0.798, 0.78, 1.364],
         [1.535, 0.788, 0.78, 0.903],
-      ])
-      b(paint, 0, 1.351, 0.08, 1.302, 0.043, 1.26)
-      b(black, 0, 0.341, 2.12, 1.74, 0.165, 0.047)
-      b(light, 0, 0.536, 2.135, 0.429, 0.116, 0.025)
+      ]),
+    )
+    b('paint', 0, 1.351, 0.08, 1.302, 0.043, 1.26)
+    b('black', 0, 0.341, 2.12, 1.74, 0.165, 0.047)
+    b('light', 0, 0.536, 2.135, 0.429, 0.116, 0.025)
+  }
+  box.dispose()
+  tire.dispose()
+  const materials = {
+    paint: new T.MeshPhongMaterial({ color: 0xffffff }),
+    black: new T.MeshLambertMaterial({ color: 0x141622 }),
+    glass: basic(0x122036),
+    red: basic(0xff2323),
+    light: basic(0xedffff),
+  }
+  const distant = []
+  let paintMesh = null
+  const capacity = Math.max(1, sim.cars.length)
+  for (const [key, parts] of Object.entries(buckets)) {
+    if (!parts.length) continue
+    const geo = mergeGeometries(parts, false)
+    for (const part of parts) part.dispose()
+    const inst = new T.InstancedMesh(geo, materials[key], capacity)
+    inst.frustumCulled = false
+    inst.castShadow = true
+    inst.count = 0
+    inst.instanceMatrix.setUsage(T.DynamicDrawUsage)
+    scene.add(inst)
+    distant.push(inst)
+    if (key === 'paint') {
+      paintMesh = inst
+      for (let i = 0; i < capacity; i++) paintMesh.setColorAt(i, carColors[i] || smartColor)
+      paintMesh.instanceColor.setUsage(T.DynamicDrawUsage)
     }
-    g.children.forEach((m) => (m.castShadow = true))
-  })
-  return (p) =>
-    items.forEach((g, i) => {
+  }
+  const dummy = new T.Object3D(),
+    interpCar = { x: 0, y: 0, z: 0, yaw: 0, grade: 0, speed: 0 }
+  const highDistSq = (sim.race ? 115 : 58) ** 2,
+    maxDistSq = 205 ** 2
+
+  return (p, alpha = 1) => {
+    let slot = 0
+    for (let i = 0; i < sim.cars.length; i++) {
       const c = sim.cars[i]
-      const dist = Math.hypot(c.x - p.x, c.z - p.z)
-      if (c.hidden || dist >= 205) {
-        g.visible = false
+      if (c.hidden) {
+        c.visible = false
         if (make) detailed[i].visible = false
-        return
+        continue
       }
+      sim.carPoseAt(c, alpha, interpCar)
+      const dx = interpCar.x - p.x,
+        dz = interpCar.z - p.z,
+        distSq = dx * dx + dz * dz
+      if (distSq >= maxDistSq) {
+        c.visible = false
+        if (make) detailed[i].visible = false
+        continue
+      }
+      c.visible = true
+      interpCar.grade = c.grade || 0
+      interpCar.speed = c.speed || 0
       // The route owns c.y and c.grade. Keep its base values intact between frames.
-      const pose = roadPose((c.surface ??= {}), c, sim.race, c)
-      const high = make && dist < (sim.race ? 115 : 58)
+      const pose = roadPose((c.surface ??= {}), interpCar, sim.race, interpCar)
+      const high = make && distSq < highDistSq
       if (make) {
         const model = detailed[i]
         if (high) {
           model.deform(c.damage)
           model.lamps(p.headlights, !sim.race && c.braking, c.damage)
+          model.position.set(interpCar.x, pose.y - 0.022, interpCar.z)
+          model.rotation.set(Math.atan(pose.grade), -interpCar.yaw, pose.bank, 'YXZ')
         }
         model.visible = high
-        model.position.set(c.x, pose.y - 0.022, c.z)
-        model.rotation.set(Math.atan(pose.grade), -c.yaw, pose.bank, 'YXZ')
       }
-      g.visible = !high
-      g.position.set(c.x, pose.y, c.z)
-      g.rotation.set(Math.atan(pose.grade), -c.yaw, pose.bank, 'YXZ')
-    })
+      if (!high) {
+        dummy.position.set(interpCar.x, pose.y, interpCar.z)
+        dummy.rotation.set(Math.atan(pose.grade), -interpCar.yaw, pose.bank, 'YXZ')
+        dummy.updateMatrix()
+        for (let k = 0; k < distant.length; k++) distant[k].setMatrixAt(slot, dummy.matrix)
+        if (paintMesh) paintMesh.setColorAt(slot, c.ml && sim.smartRival ? smartColor : carColors[i])
+        slot++
+      }
+    }
+    for (let k = 0; k < distant.length; k++) {
+      distant[k].count = slot
+      distant[k].instanceMatrix.needsUpdate = true
+    }
+    if (paintMesh && slot > 0 && paintMesh.instanceColor) paintMesh.instanceColor.needsUpdate = true
+  }
 }
 // Use a fixed pool for short trails of mist behind the nearest moving cars.
 // Emissions follow distance travelled, even with a variable render rate.
@@ -178,17 +255,17 @@ function trafficSpray(scene, glow, sim) {
       return
     }
     for (const c of sim.cars) {
-      if (c.hidden || c.speed < 8 || (c.x - sim.p.x) ** 2 + (c.z - sim.p.z) ** 2 > 60 ** 2) continue
+      if (c.hidden || !c.visible || !c.surface || c.speed < 8 || (c.surface.x - sim.p.x) ** 2 + (c.surface.z - sim.p.z) ** 2 > 60 ** 2) continue
       const prev = last.get(c)
-      if (prev && (prev.x - c.x) ** 2 + (prev.z - c.z) ** 2 < 1.44) continue
+      if (prev && (prev.x - c.surface.x) ** 2 + (prev.z - c.surface.z) ** 2 < 1.44) continue
       const loc = prev || {}
-      loc.x = c.x
-      loc.z = c.z
+      loc.x = c.surface.x
+      loc.z = c.surface.z
       last.set(c, loc)
       for (const side of [-1, 1]) {
         const d = drops[slot++ % drops.length]
-        d.x = c.x - 2.1 * sin(c.yaw) + side * 0.8 * cos(c.yaw)
-        d.z = c.z + 2.1 * cos(c.yaw) + side * 0.8 * sin(c.yaw)
+        d.x = c.surface.x - 2.1 * sin(c.surface.yaw) + side * 0.8 * cos(c.surface.yaw)
+        d.z = c.surface.z + 2.1 * cos(c.surface.yaw) + side * 0.8 * sin(c.surface.yaw)
         d.y = c.surface.y - 2.1 * c.surface.grade + side * 0.8 * c.surface.bank + 0.16
         d.age = 0
         d.size = Math.min(1.4, c.speed / 30)
@@ -439,6 +516,11 @@ export class World {
     this.camera = new T.PerspectiveCamera(59, 1, 0.065, 1450)
     this.cameraMode = 0
     this.orbit = 0
+    this.interp = {
+      wheels: Array.from({ length: 4 }, () => ({ height: 0, spin: 0, steer: 0, compression: 0, damage: 0 })),
+    }
+    this.viewSus = { heave: 0, pitch: 0, roll: 0, wheels: this.interp.wheels, motion: null }
+    this.viewPlayer = { suspension: this.viewSus }
     canvas.addEventListener('pointerdown', (e) => {
       if (this.cameraMode === 2 || this.drag != null) return
       this.drag = e.pointerId
@@ -515,7 +597,7 @@ export class World {
     this.frames = 0
     this.elapsed = 0
   }
-  render(dt) {
+  render(dt, alpha = 1) {
     const { camera, renderer, sim } = this,
       p = sim.p
     const w = innerWidth,
@@ -536,42 +618,68 @@ export class World {
       this.ratio = ratio
       camera.aspect = w / h
     }
+    const ip = sim.poseAt(alpha, this.interp)
+    const vs = this.viewSus,
+      rp = this.viewPlayer
+    vs.heave = ip.heave
+    vs.pitch = ip.pitch
+    vs.roll = ip.roll
+    vs.motion = p.suspension.motion
+    p.headlights = sim.tunnel ? 1 : Math.max(1 - sim.climate.day, sim.climate.rain, sim.climate.fog)
+    rp.x = ip.x
+    rp.y = ip.y
+    rp.z = ip.z
+    rp.yaw = ip.yaw
+    rp.grade = ip.grade
+    rp.bank = ip.bank
+    rp.slopeX = ip.slopeX
+    rp.slopeZ = ip.slopeZ
+    rp.steer = ip.steer
+    rp.speed = p.speed
+    rp.side = p.side
+    rp.ax = p.ax
+    rp.ay = p.ay
+    rp.turn = p.turn
+    rp.slip = p.slip
+    rp.braking = p.braking
+    rp.damage = p.damage
+    rp.headlights = p.headlights
+
     this.particles.update(dt)
     this.skids(p, dt, !sim.tunnel && sim.climate.wet > 0.18, this.snap)
-    p.headlights = sim.tunnel ? 1 : Math.max(1 - sim.climate.day, sim.climate.rain, sim.climate.fog)
-    this.cars(p)
-    this.contacts(p)
-    this.leaves(p, dt)
-    this.player.update(p, dt)
-    const altitude = p.y || 0,
-      grade = p.grade || 0
+    this.cars(rp, alpha)
+    this.contacts(rp)
+    this.leaves(rp, dt)
+    this.player.update(rp, dt)
+    const altitude = ip.y || 0,
+      grade = ip.grade || 0
     this.player.group.position.y = altitude
-    this.player.group.rotation.set(Math.atan(grade), -p.yaw, p.bank || 0, 'YXZ')
+    this.player.group.rotation.set(Math.atan(grade), -ip.yaw, ip.bank || 0, 'YXZ')
     const s = Math.min(1, abs(p.speed) / 76),
       mode = this.cameraMode
     const chase = mode === 0,
       inside = mode === 3 && !!this.player.cabin,
       hood = mode === 2 || mode === 3
-    if (this.snap || hood) this.yaw = p.yaw
+    if (this.snap || hood) this.yaw = ip.yaw
     const snapped = this.snap
     this.snap = false
     const drift = hood ? 0 : Math.atan2(p.side, Math.max(6, p.speed))
-    this.yaw += angle(p.yaw + drift * 0.64 - this.yaw) * (1 - Math.exp(-dt * 8.8))
+    this.yaw += angle(ip.yaw + drift * 0.64 - this.yaw) * (1 - Math.exp(-dt * 8.8))
     if (this.drag == null) this.orbit *= Math.exp(-dt * 5.4)
     const yaw = this.yaw + (hood ? 0 : this.orbit),
       dx = sin(yaw),
       dz = -cos(yaw),
       portrait = w < h
     let dist = (chase ? (sim.race ? 6.68 : 6.19) : 9.27) + (portrait ? 2.23 : 0) + s * 0.85
-    const suspension = p.suspension
+    const suspension = vs
     const eyeSide = sim.race ? 0 : -0.347,
       eyeZ = sim.race ? -0.162 : 0.355
     const y = hood ? (sim.race ? 1.04 : 1.08) : chase ? (sim.race ? 2.08 : 1.94) : 4.47
     if (hood) dist = sim.race ? -0.97 : -0.88
     if (!sim.race && !hood) {
       for (let d = 0.5; d < dist; d += 0.25) {
-        const x = p.x - dx * d,
-          z = p.z - dz * d
+        const x = ip.x - dx * d,
+          z = ip.z - dz * d
         const { x: u, z: v } = sim.city.local(x, z)
         if (
           !sim.city.outside(x, z) &&
@@ -585,7 +693,7 @@ export class World {
       }
     }
     const lift = hood ? suspension.heave - dist * suspension.pitch : suspension.heave * 0.42
-    camera.position.set(p.x - dx * dist, y + lift, p.z - dz * dist)
+    camera.position.set(ip.x - dx * dist, y + lift, ip.z - dz * dist)
     if (this.kick > 0.001) {
       this.hitTime += dt
       this.kick *= Math.exp(-dt * 6.6)
@@ -595,9 +703,9 @@ export class World {
       camera.position.y += this.kick * 0.106 * Math.sin(this.hitTime * 50)
     }
     camera.lookAt(
-      p.x + dx * 13,
+      ip.x + dx * 13,
       hood ? -0.14 + lift + suspension.pitch * 8 : chase ? -0.69 : -0.88,
-      p.z + dz * 13,
+      ip.z + dz * 13,
     )
     camera.fov = (portrait ? 68 : 54) + s * 10
     camera.rotateZ(
@@ -622,8 +730,8 @@ export class World {
     }
     // Project the road slope onto the camera axes, including when the car
     // slides across a hill or the player orbits the chase camera.
-    const along = p.slopeX * dx + p.slopeZ * dz
-    const across = p.slopeX * cos(yaw) + p.slopeZ * sin(yaw)
+    const along = ip.slopeX * dx + ip.slopeZ * dz
+    const across = ip.slopeX * cos(yaw) + ip.slopeZ * sin(yaw)
     camera.position.y += altitude - (inside ? eyeZ : dist) * along
     if (inside) camera.position.y += eyeSide * across
     camera.rotateX(Math.atan(along))
@@ -640,7 +748,7 @@ export class World {
     this.renderer.shadowMap.enabled = this.level !== 'low' && this.scale > 0.64 && sim.climate.day > 0.08
     this.spray(camera, dt, snapped)
     this.wind(dt, camera)
-    this.player.cabin?.draw(renderer, this.scene, this.player.group, sim, inside, this.level)
+    this.player.cabin?.draw(renderer, this.scene, this.player.group, sim, inside, this.level, ip)
     this.optics.draw(
       renderer,
       camera,
@@ -651,7 +759,7 @@ export class World {
       sim.climate,
       sim.tunnel,
       !!sim.mile,
-      p,
+      rp,
     )
     if (inside && camera.aspect < 0.92) this.player.cabin.strip.draw(renderer, camera.aspect)
   }

@@ -424,7 +424,13 @@ export function landscape(scene, sim, asphalt, glow) {
       .lerp(tint, sim.climate.day)
       .multiplyScalar(1 - 0.44 * sim.climate.cloud)
     palms.color.copy(trees.color)
-    for (const { point, group } of chunks)
-      group.visible = Math.hypot(sim.p.x - point.x, sim.p.z - point.z) < 820
+    const density = scene.fog?.density || 0.0015
+    const reach = Math.max(340, Math.min(820, 1.85 / density + 190))
+    const reachSq = reach * reach
+    for (const { point, group } of chunks) {
+      const dx = sim.p.x - point.x,
+        dz = sim.p.z - point.z
+      group.visible = dx * dx + dz * dz < reachSq
+    }
   }
 }

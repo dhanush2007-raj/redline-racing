@@ -46,7 +46,8 @@ export class Route {
   nearest(x, z) {
     let best = Infinity,
       q
-    const key = this.key(x, z)
+    const ix = Math.floor(x / 64),
+      iz = Math.floor(z / 64)
     const scan = (list) => {
       if (!list) return
       for (const b of list) {
@@ -57,8 +58,9 @@ export class Route {
         }
       }
     }
-    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) scan(this.cells.get(key + i * 10000 + j))
-    if (!q) scan(this.path)
+    for (let i = -1; i <= 1; i++)
+      for (let j = -1; j <= 1; j++) scan(this.cells.get((ix + i) * 10000 + (iz + j)))
+    if (!q || best > 64 * 64) scan(this.path)
     const s = clamp(q.s + (x - q.x) * sin(q.yaw) - (z - q.z) * cos(q.yaw), 0, this.length)
     const p = this.at(s)
     return { ...p, s, offset: (x - p.x) * cos(p.yaw) + (z - p.z) * sin(p.yaw) }
@@ -214,35 +216,71 @@ export function prepareRivals(sim, run) {
     c.lane = [-5.55, 5.55, 0][i]
     c.line = c.lane
     c.passOffset = 0
+    c.laneHold = 0
     c.speed = c.ox = c.oz = c.vx = c.vz = c.contact = 0
     c.damage = null
     c.lastDent = undefined
     Object.assign(c, route.at(c.progress, c.lane))
+    c.prev = { x: c.x, z: c.z, y: c.y || 0, yaw: c.yaw, hidden: false }
   })
 }
 export function rivalTick(sim, c, dt) {
   const r = sim.challenges.run,
     route = r.event.route
   if (!r.started) return
-  let target = 48 + c.rival * 4
+  const strength = clamp((sim.rivalStrength ?? 100) / 100, 0.5, 1.25)
+  const comp = clamp((sim.rivalComp ?? 50) / 100, 0, 1)
+  const rbScale = comp * 2
+  const pProgress = r.playerProgress ?? route.nearest(sim.p.x, sim.p.z).s
+  const rubber = 1 + clamp((pProgress - c.progress) / 900, -0.045 * rbScale, 0.06 * rbScale)
+  let target = (48 + c.rival * 4) * strength * rubber
+  const cornerScale = (6.25 + c.rival * 0.58) * strength * strength * (0.94 + 0.14 * comp)
   for (let d = 0; d <= 130; d += 13) {
     const angle = route.at(c.progress + d + 9).yaw - route.at(c.progress + d - 9).yaw
     const curve = Math.abs(atan2(sin(angle), cos(angle))) / 18
-    target = min(target, Math.sqrt((6.25 + c.rival * 0.58) / (curve + 0.0002) + 14 * d))
+    target = min(target, Math.sqrt(cornerScale / (curve + 0.0002) + (14 + 2.5 * comp) * d))
   }
   if (!route.tunnel?.(c.progress)) target *= 1 - 0.09 * sim.climate.wet
+  // Check both player and rival cars ahead for clean overtaking & braking.
+  c.laneHold = max(0, (c.laneHold || 0) - dt)
+  let blockedAhead = false,
+    leadSpeed = target,
+    leadGap = Infinity
+  const sx = sin(c.yaw),
+    sz = -cos(c.yaw),
+    rx = cos(c.yaw),
+    rz = sin(c.yaw)
+  const inspect = (o) => {
+    const dx = o.x - c.x,
+      dz = o.z - c.z
+    const ahead = dx * sx + dz * sz
+    if (ahead <= 1 || ahead >= 29) return
+    const lateral = dx * rx + dz * rz
+    if (Math.abs(lateral) < 2.9) {
+      if (ahead < leadGap) {
+        leadGap = ahead
+        leadSpeed = o.speed
+      }
+      if (c.laneHold <= 0) {
+        c.passOffset = c.lane === 0 ? (lateral > 0 ? -2.75 : 2.75) : -Math.sign(c.lane) * 2.75
+        c.laneHold = 0.65 - 0.25 * comp
+      }
+      if (ahead < 14 && Math.abs(lateral) < 2.15) blockedAhead = true
+    }
+  }
+  inspect(sim.p)
+  for (const o of sim.rivals) if (o !== c && !o.hidden) inspect(o)
+  if (leadGap > 32 && c.laneHold <= 0) c.passOffset = 0
+  if (blockedAhead) target = min(target, max(0, leadSpeed - max(0, 10 - leadGap) * 0.9))
   if (c.contact) target = 0
-  c.speed += clamp(target - c.speed, -11 * dt, min(4 + c.rival * 0.4, 132 / max(1, c.speed)) * dt)
+  c.speed += clamp(
+    target - c.speed,
+    -11 * dt,
+    min((4 + c.rival * 0.4) * strength, (132 * strength) / max(1, c.speed)) * dt,
+  )
   c.progress += c.speed * dt
-  // Open up a passing lane when catching the player.
-  const dx = sim.p.x - c.x,
-    dz = sim.p.z - c.z
-  const ahead = dx * sin(c.yaw) - dz * cos(c.yaw)
-  const lateral = dx * cos(c.yaw) + dz * sin(c.yaw)
-  const hasRoom = ahead > 1 && ahead < 29 && Math.abs(lateral) < 2.9
-  if (hasRoom) c.passOffset = c.lane === 0 ? (lateral > 0 ? -2.75 : 2.75) : -Math.sign(c.lane) * 2.75
-  else if (ahead < -6 || ahead > 32) c.passOffset = 0
-  c.line += clamp(c.lane + (c.passOffset || 0) - c.line, -dt * 4, dt * 4)
+  const laneSpeed = 4 + 2.2 * comp
+  c.line += clamp(clamp(c.lane + (c.passOffset || 0), -6.9, 6.9) - c.line, -dt * laneSpeed, dt * laneSpeed)
   Object.assign(c, route.at(c.progress, c.line))
   if (c.progress > route.length - 2) c.hidden = true
 }

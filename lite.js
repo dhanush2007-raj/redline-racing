@@ -7,6 +7,10 @@ export class Lite {
     this.mirror = document.createElement('canvas')
     this.supportsCabin = true
     this.cameraMode = 0
+    this.interp = {
+      wheels: Array.from({ length: 4 }, () => ({ height: 0, spin: 0, steer: 0, compression: 0, damage: 0 })),
+    }
+    this.carPose = { x: 0, y: 0, z: 0, yaw: 0 }
   }
   quality(q) {
     this.limit = q === 'low' ? 600 : 1050
@@ -67,10 +71,11 @@ export class Lite {
         }
     }
   }
-  render() {
-    this.draw(this.canvas, false)
+  render(dt, alpha = 1) {
+    const ip = this.sim.poseAt(alpha, this.interp)
+    this.draw(this.canvas, false, alpha, ip)
     if (this.cameraMode === 3) {
-      this.draw(this.mirror, true)
+      this.draw(this.mirror, true, alpha, ip)
       const c = this.ctx,
         { width: w, height: h } = this.canvas,
         p = this.sim.p
@@ -79,7 +84,7 @@ export class Lite {
       c.fillRect(0, h * 0.74, w, h * 0.26)
       c.translate(w / 2, h * 0.85)
       const r = Math.min(w * 0.24, h * 0.2)
-      c.rotate(-p.steer * (this.sim.race ? 4 : 12))
+      c.rotate(-ip.steer * (this.sim.wheelRatio || (this.sim.race ? 6.04 : 13.5)))
       c.strokeStyle = '#323844'
       c.lineWidth = r * 0.19
       c.beginPath()
@@ -104,10 +109,11 @@ export class Lite {
       c.fillText(Math.round(p.rpm) + ' RPM', w / 2, h * 0.89)
     }
   }
-  draw(canvas, rear) {
+  draw(canvas, rear, alpha = 1, ip = null) {
     const c = canvas.getContext('2d'),
       sim = this.sim,
       { p, race, climate } = sim
+    const pose = ip || sim.poseAt(alpha, this.interp)
     const night = climate.day < 0.44 || sim.tunnel
     const w = rear ? 300 : Math.min(innerWidth, this.limit),
       h = rear ? 90 : Math.round((w * innerHeight) / innerWidth)
@@ -131,14 +137,16 @@ export class Lite {
     const horizon = h * (0.4 + motion.pitch * strength),
       f = Math.min(w * 1.15, h * 0.94),
       distance = [7.4, 12, 0, 0][this.cameraMode],
-      height = [2.8, 5, 1.3, 1.07 + p.suspension.heave][this.cameraMode] + motion.lift * strength
-    const yaw = p.yaw + (rear ? Math.PI : 0),
+      height = [2.8, 5, 1.3, 1.07 + pose.heave][this.cameraMode] + motion.lift * strength
+    const yaw = pose.yaw + (rear ? Math.PI : 0),
       sin = Math.sin(yaw),
       cos = Math.cos(yaw)
     const local = ([x, z, y = 0]) => [
-      (x - p.x) * cos + (z - p.z) * sin,
-      distance + (x - p.x) * sin - (z - p.z) * cos,
-      y - (p.y || 0) - (p.grade || 0) * ((x - p.x) * Math.sin(p.yaw) - (z - p.z) * Math.cos(p.yaw)),
+      (x - pose.x) * cos + (z - pose.z) * sin,
+      distance + (x - pose.x) * sin - (z - pose.z) * cos,
+      y -
+        (pose.y || 0) -
+        (pose.grade || 0) * ((x - pose.x) * Math.sin(pose.yaw) - (z - pose.z) * Math.cos(pose.yaw)),
     ]
     function poly(color, points) {
       const pts = points.map(local)
@@ -276,10 +284,11 @@ export class Lite {
     }
     for (const car of [...sim.cars, p]) {
       if (car.hidden || (car === p && this.cameraMode >= 2)) continue
+      const cp = car === p ? pose : sim.carPoseAt(car, alpha, this.carPose)
       const [x, d, y] = local([
-        car.x,
-        car.z,
-        car === p ? p.y : (car.y || 0) + elevation(car.x, car.z, race),
+        cp.x,
+        cp.z,
+        car === p ? pose.y : (cp.y || 0) + elevation(cp.x, cp.z, race),
       ])
       if (d < 1 || d > 175) continue
       objects.push([
@@ -302,7 +311,10 @@ export class Lite {
           c.restore()
           r('#17151c', -1, -0.66, 0.39, 0.66)
           r('#17151c', 0.61, -0.66, 0.39, 0.66)
-          if (car.suspension) {
+          if (car === p) {
+            c.translate(0, -pose.heave + pose.pitch * 1.3)
+            c.rotate(-pose.roll)
+          } else if (car.suspension) {
             c.translate(0, -car.suspension.heave + car.suspension.pitch * 1.3)
             c.rotate(-car.suspension.roll)
           }
@@ -310,7 +322,19 @@ export class Lite {
             c.translate((car.damage.left - car.damage.right) * 0.12, 0)
             c.scale(1 - (car.damage.left + car.damage.right) * 0.09, 1 - car.damage.rear * 0.15)
           }
-          r(car === p ? (race ? '#152858' : '#eeeef3') : '#de6446', -0.92, -0.87, 1.84, 0.69)
+          r(
+            car === p
+              ? race
+                ? '#152858'
+                : '#eeeef3'
+              : car.ml && sim.smartRival
+                ? '#1cf2ff'
+                : '#de6446',
+            -0.92,
+            -0.87,
+            1.84,
+            0.69,
+          )
           r('#172043', -0.67, -1.23, 1.34, 0.39)
           r(car.damage?.rear > 0.62 ? '#361f27' : '#f02e47', -0.77, -0.68, 0.48, 0.18)
           r(car.damage?.rear > 0.62 ? '#361f27' : '#f02e47', 0.29, -0.68, 0.48, 0.18)

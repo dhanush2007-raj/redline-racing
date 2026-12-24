@@ -109,7 +109,7 @@ export class Suspension {
     // In the local frame of the road the body gets lighter at a crest
     // and heavier in a depression. Account for the wheels' inertia too.
     this.normalAccel = clamp(p.normalAccel || 0, -0.88 * G, 1.2 * G)
-    const ref = sim.race ? sim.road.nearest(p.x, p.z) : null
+    const ref = sim.race ? (sim.trackNearest ? sim.trackNearest(p.x, p.z) : sim.road.nearest(p.x, p.z)) : null
     const a = ref ? p.yaw - ref.yaw : 0
     for (const w of this.wheels) {
       const x = p.x + c * w.x - s * w.mountZ,

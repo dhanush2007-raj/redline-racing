@@ -133,6 +133,13 @@ export class City {
         t = curve.getTangentAt(i / n)
       return { x, z, yaw: Math.atan2(t.x, -t.z), s: i * this.ds }
     })
+    this.pathCells = new Map()
+    for (const q of this.path) {
+      const key = Math.floor(q.x / 48) * 10000 + Math.floor(q.z / 48)
+      let bucket = this.pathCells.get(key)
+      if (!bucket) this.pathCells.set(key, (bucket = []))
+      bucket.push(q)
+    }
     this.lines.push(this.path)
     this.region = region(this)
     this.lines.push(this.region.path)
@@ -187,13 +194,21 @@ export class City {
   nearest(x, z) {
     let best = Infinity,
       p
-    for (const a of this.path) {
-      const d = (a.x - x) ** 2 + (a.z - z) ** 2
-      if (d < best) {
-        p = a
-        best = d
+    const ix = Math.floor(x / 48),
+      iz = Math.floor(z / 48)
+    const scan = (list) => {
+      if (!list) return
+      for (const a of list) {
+        const d = (a.x - x) ** 2 + (a.z - z) ** 2
+        if (d < best) {
+          p = a
+          best = d
+        }
       }
     }
+    for (let i = -1; i <= 1; i++)
+      for (let j = -1; j <= 1; j++) scan(this.pathCells.get((ix + i) * 10000 + (iz + j)))
+    if (!p || best > 48 * 48) scan(this.path)
     const s = p.s + (x - p.x) * sin(p.yaw) - (z - p.z) * cos(p.yaw)
     const a = this.at(s)
     return { ...a, s, offset: (x - a.x) * cos(a.yaw) + (z - a.z) * sin(a.yaw) }

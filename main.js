@@ -2,7 +2,20 @@ import { Lite } from './lite.js'
 import { scoreText, medals } from './challenges.js'
 import { PowertrainAudio } from './audio.js'
 const audio = new PowertrainAudio()
-import { tracks, Simulation, LAPS, clamp, angle, DEFAULT_SENSITIVITY } from './simulation.js'
+import {
+  tracks,
+  Simulation,
+  LAPS,
+  clamp,
+  angle,
+  DEFAULT_SENSITIVITY,
+  DEFAULT_STEER_ANGLE,
+  DEFAULT_WHEEL_DEG,
+  DEFAULT_STEER_ASSIST,
+  DEFAULT_RIVAL_STRENGTH,
+  DEFAULT_RIVAL_COMP,
+  DEFAULT_SMART_RIVAL,
+} from './simulation.js'
 const $ = (id) => document.getElementById(id)
 const paths = {
   trophy: 'M6 3h12v5c0 4-3 7-6 7s-6-3-6-7z M6 5H2q0 7 5 7 M18 5h4q0 7-5 7 M12 15v5 M7 21h10',
@@ -57,6 +70,12 @@ let settings = {
   trans: 'auto',
   quality: 'auto',
   sens: DEFAULT_SENSITIVITY,
+  steerAngle: DEFAULT_STEER_ANGLE,
+  wheelDeg: DEFAULT_WHEEL_DEG,
+  steerAssist: DEFAULT_STEER_ASSIST,
+  rivalStrength: DEFAULT_RIVAL_STRENGTH,
+  rivalComp: DEFAULT_RIVAL_COMP,
+  smartRival: DEFAULT_SMART_RIVAL,
   roadMotion: 100,
   daytime: 'auto',
   weather: 'auto',
@@ -93,6 +112,8 @@ let selected = 0,
   playing = false,
   binding = null,
   input = {},
+  heldCodes = Object.fromEntries(Object.keys(defaults).map((k) => [k, new Set()])),
+  prevPadButtons = [],
   pads = {},
   busy = false
 const panel = $('panel'),
@@ -104,6 +125,9 @@ function save() {
   $('sound').innerHTML = icon(settings.audio ? 'sound' : 'mute')
   $('sound').setAttribute('aria-label', settings.audio ? 'Mute audio' : 'Enable audio')
   $('percent').value = settings.sens + '%'
+  $('steerAngleOut').value = settings.steerAngle + '°'
+  $('rivalStrengthOut').value = settings.rivalStrength + '%'
+  $('rivalCompOut').value = settings.rivalComp + '%'
   $('motionPercent').value = settings.roadMotion + '%'
   if (view) view.roadMotion = settings.roadMotion / 100
   $('touch').children[1].hidden = settings.trans !== 'manual'
@@ -187,6 +211,12 @@ document.querySelectorAll('.settings').forEach(
       tab(false)
       for (const k of [
         'sens',
+        'steerAngle',
+        'wheelDeg',
+        'steerAssist',
+        'rivalStrength',
+        'rivalComp',
+        'smartRival',
         'roadMotion',
         'trans',
         'quality',
@@ -223,6 +253,8 @@ panel.oncancel = (e) => {
 $('close').onclick = $('done').onclick = close
 function clear() {
   pads = {}
+  prevPadButtons = []
+  for (const s of Object.values(heldCodes)) s.clear()
   input = Object.fromEntries(Object.keys(defaults).map((k) => [k, false]))
   document.querySelectorAll('#touch .active').forEach((el) => el.classList.remove('active'))
 }
@@ -334,7 +366,15 @@ function key(e) {
   }
   if (k) {
     e.preventDefault()
-    if (!e.repeat) action(k, pressed)
+    const bucket = heldCodes[k]
+    if (pressed) {
+      const wasDown = bucket.size > 0
+      bucket.add(e.code)
+      if (!e.repeat && !wasDown) action(k, true)
+    } else {
+      bucket.delete(e.code)
+      if (bucket.size === 0) action(k, false)
+    }
   }
 }
 window.addEventListener('keydown', key)
@@ -347,6 +387,13 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden && playing) pause()
 })
 document.querySelectorAll('[data-key]').forEach((el) => {
+  const release = (e) => {
+    delete pads[e.pointerId]
+    if (!Object.values(pads).includes(el.dataset.key)) {
+      el.classList.remove('active')
+      action(el.dataset.key, false)
+    }
+  }
   el.onpointerdown = (e) => {
     e.preventDefault()
     el.setPointerCapture(e.pointerId)
@@ -354,14 +401,47 @@ document.querySelectorAll('[data-key]').forEach((el) => {
     el.classList.add('active')
     action(el.dataset.key, true)
   }
-  el.onlostpointercapture = (e) => {
-    delete pads[e.pointerId]
-    if (!Object.values(pads).includes(el.dataset.key)) {
-      el.classList.remove('active')
-      action(el.dataset.key, false)
+  el.onlostpointercapture = release
+  el.onpointercancel = release
+})
+// Poll connected standard gamepads for smooth analog steering, throttle and braking.
+function readGamepad() {
+  const list = navigator.getGamepads?.()
+  if (!list) return null
+  let gp = null
+  for (let i = 0; i < list.length; i++) {
+    if (list[i] && list[i].connected) {
+      gp = list[i]
+      break
     }
   }
-})
+  if (!gp) {
+    prevPadButtons = []
+    return null
+  }
+  const deadzone = 0.08
+  const rawX = gp.axes[0] || 0
+  let steer = 0
+  if (Math.abs(rawX) > deadzone) {
+    const mag = clamp((Math.abs(rawX) - deadzone) / (1 - deadzone), 0, 1)
+    steer = Math.sign(rawX) * Math.pow(mag, 1.45)
+  }
+  const btn = (idx) => gp.buttons[idx]?.value || 0
+  const pressed = (idx) => !!(gp.buttons[idx]?.pressed || btn(idx) > 0.5)
+  const edge = (idx) => pressed(idx) && !prevPadButtons[idx]
+  if (edge(9)) action('pause', true)
+  if (edge(3)) action('camera', true)
+  if (edge(8)) action('recover', true)
+  if (edge(5)) action('up', true)
+  if (edge(4)) action('down', true)
+  prevPadButtons = gp.buttons.map((b) => !!(b && (b.pressed || b.value > 0.5)))
+  return {
+    steer,
+    gas: Math.max(btn(7), pressed(1) ? 1 : 0),
+    brake: btn(6),
+    hand: pressed(0) || pressed(2) ? 1 : 0,
+  }
+}
 let last = 0,
   acc = 0,
   prevGear,
@@ -483,6 +563,15 @@ function hud() {
   const r = p.rpm / sim.spec.red
   $('rev').style.setProperty('--pct', 100 * r + '%')
   $('rev').style.setProperty('--color', r > 0.9 ? '#ff4328' : 'var(--lime)')
+  const maxDeg = Math.max(15, settings.steerAngle || DEFAULT_STEER_ANGLE)
+  const steerDeg = p.steerDeg || 0
+  const steerPct = clamp((Math.abs(steerDeg) / maxDeg) * 50, 0, 50)
+  const bar = $('steerBar')
+  bar.style.width = steerPct + '%'
+  bar.style.left = steerDeg >= 0 ? '50%' : 50 - steerPct + '%'
+  const dirLabel = Math.abs(steerDeg) < 0.2 ? '' : steerDeg < 0 ? 'L ' : 'R '
+  $('steerVal').textContent =
+    dirLabel + Math.abs(steerDeg).toFixed(1) + '° (' + Math.round(Math.abs(p.wheelDeg || 0)) + '°)'
   $('hint').hidden = time > 7 || countdown > 0 || !!sim.challenges?.run || !!sim.challenges?.combo
   showObjective()
   $('cue').hidden = true
@@ -570,10 +659,16 @@ function hud() {
   m.fillStyle = race ? '#ff5442' : 'white'
   for (const c of cars) {
     if (c.hidden) continue
-    m.fillStyle = race || c.rival != null ? '#ff5442' : 'white'
+    const isSmart = !!(c.ml && sim.smartRival)
+    m.fillStyle = isSmart ? '#1cf2ff' : race || c.rival != null ? '#ff5442' : 'white'
     m.beginPath()
-    m.arc(c.x, c.z, race ? 6 : 4, 0, 7)
+    m.arc(c.x, c.z, isSmart ? 7.5 : race ? 6 : 4, 0, 7)
     m.fill()
+    if (isSmart) {
+      m.strokeStyle = '#ffffff'
+      m.lineWidth = 2
+      m.stroke()
+    }
   }
   m.restore()
   m.beginPath()
@@ -766,10 +861,10 @@ function showObjective() {
 }
 // Continue on the same simulation if the GPU resets or a render pass fails.
 // A canvas already bound to WebGL cannot be reused as a 2D surface.
-function renderGame(dt) {
-  if (!view.renderer) return view.render(dt)
+function renderGame(dt, alpha = 1) {
+  if (!view.renderer) return view.render(dt, alpha)
   try {
-    if (!view.renderer.getContext().isContextLost()) return view.render(dt)
+    if (!view.renderer.getContext().isContextLost()) return view.render(dt, alpha)
   } catch (error) {
     console.error('WebGL frame failed', error)
   }
@@ -781,7 +876,7 @@ function renderGame(dt) {
   view.build(sim, settings.quality)
   view.cameraMode = previous.cameraMode
   view.roadMotion = previous.roadMotion
-  view.render(0)
+  view.render(0, 1)
   console.warn('Graphics interrupted. Continuing in Canvas mode.')
   previous.clear()
   previous.renderer.dispose()
@@ -791,11 +886,22 @@ function frame(now) {
   if (!playing) return
   const dt = clamp((now - last) / 1000, 0, 0.15)
   last = now
+  const gp = readGamepad()
+  const frameInput = gp
+    ? {
+        ...input,
+        gas: Math.max(+!!input.gas, gp.gas),
+        brake: Math.max(+!!input.brake, gp.brake),
+        hand: Math.max(+!!input.hand, gp.hand),
+        ...(Math.abs(gp.steer) > 0 && !input.left && !input.right ? { steer: gp.steer } : {}),
+      }
+    : input
   acc += dt
   while (acc >= 1 / 120) {
-    sim.tick(1 / 120, input, settings)
+    sim.tick(1 / 120, frameInput, settings)
     acc -= 1 / 120
   }
+  const alpha = clamp(acc * 120, 0, 1)
   if (prevGear !== sim.p.gear) {
     buzz(18)
     prevGear = sim.p.gear
@@ -810,7 +916,7 @@ function frame(now) {
     buzz(curb ? 17 : bump ? 12 : 26)
     lastBuzz = now
   }
-  renderGame(dt)
+  renderGame(dt, alpha)
   hud()
   audio.update(sim, settings.audio, view.cameraMode === 3)
   if (sim.finished) pause()

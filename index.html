@@ -72,6 +72,10 @@
         <div id="meter">
           <div id="rev"></div>
           <b id="gear">1</b><strong id="speed">0</strong><span>km/h</span><small id="rpm"></small>
+          <div id="steerHud" aria-hidden="true">
+            <div id="steerTrack"><i id="steerBar"></i></div>
+            <small id="steerVal">0°</small>
+          </div>
         </div>
         <div id="objective" hidden></div>
         <div id="combo" hidden></div>
@@ -113,11 +117,35 @@
             </select></label
           >
           <label
-            >Steering sensitivity <output id="percent"></output
+            >Steering sensitivity <output id="percent" for="sens"></output
             ><input id="sens" type="range" min="20" max="100" step="5"
           /></label>
           <label
-            >Road camera motion <output id="motionPercent"></output>
+            >Max steering angle <output id="steerAngleOut" for="steerAngle"></output
+            ><input id="steerAngle" type="range" min="24" max="42" step="1"
+          /></label>
+          <label
+            >Steering wheel lock<select id="wheelDeg">
+              <option value="auto">Auto (900° / 360°)</option>
+              <option value="270">270°</option>
+              <option value="360">360°</option>
+              <option value="540">540°</option>
+              <option value="720">720°</option>
+              <option value="900">900°</option>
+            </select></label
+          >
+          <label>Countersteer assist<input id="steerAssist" type="checkbox" /></label>
+          <label
+            >Rival strength <output id="rivalStrengthOut" for="rivalStrength"></output
+            ><input id="rivalStrength" type="range" min="50" max="125" step="5"
+          /></label>
+          <label
+            >Rival competitiveness <output id="rivalCompOut" for="rivalComp"></output
+            ><input id="rivalComp" type="range" min="0" max="100" step="10"
+          /></label>
+          <label>Smart AI rival (ML)<input id="smartRival" type="checkbox" /></label>
+          <label
+            >Road camera motion <output id="motionPercent" for="roadMotion"></output>
             <input id="roadMotion" type="range" min="0" max="150" step="10" />
           </label>
           <label

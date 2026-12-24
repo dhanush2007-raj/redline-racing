@@ -4,9 +4,9 @@ The following files are bundled locally. The licenses linked below apply to thei
 
 ## Vehicles
 
-Both vehicles use runtime suspension movement, impact-driven mesh deformation and cockpit modifications including live mirrors, updated instruments and an animated steering column with gloved hands. The original GLB files remain unchanged.
+Both vehicles use runtime suspension movement, impact-driven mesh deformation and cockpit modifications including live mirrors, updated instruments and an animated steering column with gloved hands. Both bundled GLB assets use meshoptimizer geometry compression and WebP embedded textures for faster browser loading while keeping the original model geometry, scene hierarchy and CC BY 4.0 credits intact.
 
-- [Toyota Supra mk4](https://sketchfab.com/3d-models/toyota-supra-mk4-8bebdee25b774067929bb33e648533ac) by [Black Snow](https://sketchfab.com/BlackSnow02), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The [GLB copy](https://github.com/notsunny951-star/Toyota-Supra-MK4-3D/blob/main/toyota_supra_mk4.glb) is stored as `assets/supra.glb`. Redline changes the paint, glass, lighting, plate, exhaust trim, orientation and wheel rig at runtime.
+- [Toyota Supra mk4](https://sketchfab.com/3d-models/toyota-supra-mk4-8bebdee25b774067929bb33e648533ac) by [Black Snow](https://sketchfab.com/BlackSnow02), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Adapted from the [GLB copy](https://github.com/notsunny951-star/Toyota-Supra-MK4-3D/blob/main/toyota_supra_mk4.glb) by applying meshoptimizer quantization/compression and WebP texture transcoding (stored as `assets/supra.glb`). Redline changes the paint, glass, lighting, plate, exhaust trim, orientation and wheel rig at runtime.
 - [2026 Redbull RB22](https://sketchfab.com/3d-models/2026-redbull-rb22-0a3d24a58e0549d591a5a48c22eec383) by [Dave Love SketchFab](https://sketchfab.com/Tyler_Dave), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The [compressed GLB](https://github.com/fadzly27/rb22-f1-atlas/blob/main/public/models/rb22.glb) is stored as `assets/rb22.glb`. Runtime changes include orientation, material adjustments, an independently turning wheel rig, rear light, wing lettering and a driver helmet.
 - Redline's `.lod` files are reduced versions of the corresponding models for nearby AI vehicles. Vertex positions were transformed into metres in game coordinates, geometry simplified with meshoptimizer and triangles grouped into six materials. Both adaptations retain the credits and [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) terms above.
 - All manufacturer, team and sponsor marks belong to their respective owners. No endorsement is implied.
@@ -20,7 +20,7 @@ Both vehicles use runtime suspension movement, impact-driven mesh deformation an
 
 ## Environment and software
 
-- [Asphalt 02](https://polyhaven.com/a/asphalt_02) from Poly Haven, [CC0](https://polyhaven.com/license). The game uses the 2K diffuse, normal and packed material maps.
+- [Asphalt 02](https://polyhaven.com/a/asphalt_02) from Poly Haven, [CC0](https://polyhaven.com/license). The game uses 1K WebP-compressed diffuse, normal and packed material maps resized from the 2K source.
 - The track selection art and the tree, pit, hotel, skyline facade and Alpine panorama textures are generated artwork.
 - Three.js r170 with GLTFLoader and BufferGeometryUtils, [MIT](vendor/LICENSE). The vendored modules use local imports.
 - meshoptimizer decoder by Arseny Kapoulkine, [MIT](vendor/meshoptimizer-LICENSE.md).

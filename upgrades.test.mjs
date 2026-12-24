@@ -1,0 +1,420 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import {
+  Simulation,
+  tracks,
+  LAPS,
+  angle,
+  DEFAULT_SENSITIVITY,
+  idmAccel,
+  pickCircuitLane,
+} from './simulation.js'
+import { inferSmartRival, getSmartRivalModel } from './ml-rival.js'
+import * as T from './vendor/three.module.min.js'
+import { GLTFLoader } from './vendor/GLTFLoader.js'
+import { MeshoptDecoder } from './vendor/meshopt_decoder.module.js'
+import { bodyDamage } from './deformation.js'
+import { damageState, impactAt, accumulate } from './damage.js'
+
+const repoDir = path.dirname(fileURLToPath(import.meta.url))
+
+const stepSim = (sim, seconds, input = {}, settings = {}) => {
+  const fullIn = { gas: false, brake: false, left: false, right: false, hand: false, ...input }
+  const fullSet = { trans: 'auto', sens: DEFAULT_SENSITIVITY, ...settings }
+  for (let i = 0; i < Math.round(seconds * 120); i++) sim.tick(1 / 120, fullIn, fullSet)
+}
+
+test('spatial grid nearest() matches brute-force exactly on circuits, city bypasses and mountain routes', () => {
+  for (const track of tracks.slice(2)) {
+    const sim = new Simulation(track)
+    const { points, length } = sim.road
+    const brute = (x, z) => {
+      let min = Infinity,
+        p
+      for (const a of points) {
+        const d = (x - a.x) ** 2 + (z - a.z) ** 2
+        if (d < min) {
+          min = d
+          p = a
+        }
+      }
+      const dx = x - p.x,
+        dz = z - p.z
+      return {
+        s: (((p.s + dx * Math.sin(p.yaw) - dz * Math.cos(p.yaw)) % length) + length) % length,
+        offset: dx * Math.cos(p.yaw) + dz * Math.sin(p.yaw),
+        yaw: p.yaw,
+      }
+    }
+    for (let i = 0; i < 160; i++) {
+      const base = points[(i * 7) % points.length]
+      const off = ((i % 7) - 3) * 35 // includes on-track AND >90m far off-track queries
+      const x = base.x + Math.cos(base.yaw) * off
+      const z = base.z + Math.sin(base.yaw) * off
+      const got = sim.road.nearest(x, z)
+      const exp = brute(x, z)
+      assert(Math.abs(got.offset - exp.offset) < 1e-9)
+      assert(Math.abs(angle(got.yaw - exp.yaw)) < 1e-9)
+    }
+  }
+  for (const track of tracks.slice(0, 2)) {
+    const sim = new Simulation(track)
+    for (const road of [sim.city, sim.city.region]) {
+      for (let i = 0; i < 80; i++) {
+        const base = road.path[(i * 19) % road.path.length]
+        const off = ((i % 5) - 2) * 45
+        const x = base.x + Math.cos(base.yaw) * off
+        const z = base.z + Math.sin(base.yaw) * off
+        const got = road.nearest(x, z)
+        let best = Infinity,
+          p
+        for (const a of road.path) {
+          const d = (a.x - x) ** 2 + (a.z - z) ** 2
+          if (d < best) {
+            best = d
+            p = a
+          }
+        }
+        let s = p.s + (x - p.x) * Math.sin(p.yaw) - (z - p.z) * Math.cos(p.yaw)
+        if (road === sim.city.region) s = Math.max(0, Math.min(road.length, s))
+        const expAt = road.at(s)
+        const expOff = (x - expAt.x) * Math.cos(expAt.yaw) + (z - expAt.z) * Math.sin(expAt.yaw)
+        assert(Math.abs(got.offset - expOff) < 1e-8)
+      }
+    }
+  }
+})
+
+test('IDM traffic handles edge cases safely, brakes for bumper gaps and preserves contact stops', () => {
+  // Edge cases: zero/negative gap, zero desired speed, huge closing rate
+  for (const [v, v0, gap, dv] of [
+    [15, 15, 0, 15],
+    [20, 18, -3, 30],
+    [0, 0, 0.01, 0],
+    [12, 14, 100, 0],
+    [10, 15, 4, -8],
+  ]) {
+    const acc = idmAccel(v, v0, gap, dv)
+    assert(Number.isFinite(acc))
+    assert(acc >= -9 && acc <= 3)
+  }
+  // Oncoming vehicle (larger dv) triggers stronger deceleration than same-direction vehicle at same gap
+  const sameDir = idmAccel(14, 15, 16, 2)
+  const oncoming = idmAccel(14, 15, 16, 28)
+  assert(oncoming < sameDir)
+
+  // Live traffic car approaching stopped player directly ahead in its own lane brakes smoothly without reversing
+  const sim = new Simulation(tracks[0])
+  const c = sim.cars.find((car) => !car.hidden && !car.country && car.rival == null)
+  assert(c)
+  c.speed = 14
+  c.cruise = 14
+  const probe = { ...c }
+  c.follow(probe, 1.0) // exact point 14 m ahead along c's curved street lane
+  sim.p.x = probe.x
+  sim.p.z = probe.z
+  sim.p.yaw = probe.yaw
+  sim.p.speed = 0
+  stepSim(sim, 1.5, {})
+  assert(c.speed >= 0 && c.speed < 4)
+
+  // Contact flag forces deceleration toward zero
+  c.speed = 10
+  c.contact = 0.5
+  stepSim(sim, 0.3, {})
+  assert(c.speed < 8 && c.speed >= 0)
+})
+
+test('far-traffic 10 Hz throttling keeps distant city cars moving and strictly in bounds', () => {
+  const sim = new Simulation(tracks[0])
+  const farCars = sim.cars.filter(
+    (c) => !c.hidden && !c.country && c.rival == null && Math.hypot(c.x - sim.p.x, c.z - sim.p.z) > 260,
+  )
+  assert(farCars.length > 0)
+  const initialPaths = farCars.map((c) => c.path)
+  stepSim(sim, 2, {})
+  let moved = 0
+  for (let i = 0; i < farCars.length; i++) {
+    const car = farCars[i]
+    if (Math.abs(car.path - initialPaths[i]) > 0.5) moved++
+    if (!sim.city.outside(car.x, car.z) && !sim.city.bypass(car.x, car.z)) {
+      const { x, z } = sim.city.local(car.x, car.z)
+      assert(Math.abs(x) <= sim.X + 10 && Math.abs(z) <= sim.Z + 10)
+    }
+  }
+  assert(moved === farCars.length)
+})
+
+test('circuit pickCircuitLane avoids oscillation and brakes when boxed in; rival settings scale pace', () => {
+  const sim = new Simulation(tracks[2])
+  sim.countdown = 0
+  const rival = sim.cars[1]
+  // Symmetrical situation should not flip lanes tick-to-tick due to hysteresis
+  const first = pickCircuitLane(sim, rival, rival.line, 0.5, 0)
+  rival.laneHold = 0.5
+  const second = pickCircuitLane(sim, rival, rival.line, 0.5, 0)
+  assert.equal(first.lane, second.lane)
+
+  // Rival Strength scaling: 120% vs 60% produces clearly faster progress for both ML and rail rivals
+  const runStrength = (rivalStrength, rivalComp = 50) => {
+    const s = new Simulation(tracks[2])
+    s.countdown = 0
+    stepSim(s, 18, {}, { rivalStrength, rivalComp, smartRival: true })
+    return { mlProg: s.cars[0].progress, railProg: s.cars[1].progress }
+  }
+  const slow = runStrength(65, 50)
+  const mid = runStrength(100, 50)
+  const fast = runStrength(120, 50)
+  assert(mid.mlProg > slow.mlProg + 60 && fast.mlProg > mid.mlProg + 25)
+  assert(fast.mlProg > slow.mlProg + 120)
+  assert(fast.railProg > slow.railProg + 150)
+
+  // Rival Competitiveness scaling: comp=100 rubber-bands trailing rivals more strongly than comp=0
+  const runComp = (rivalComp) => {
+    const s = new Simulation(tracks[2])
+    s.countdown = 0
+    // Place player far ahead so rubber-banding pulls trailing rivals forward proportional to rivalComp
+    s.p.progress = 420
+    Object.assign(s.p, s.road.at(420, 0))
+    stepSim(s, 12, {}, { rivalStrength: 100, rivalComp, smartRival: false })
+    return s.cars[1].progress
+  }
+  assert(runComp(100) > runComp(0) + 15)
+
+  // Street rivals also scale with rivalStrength
+  const streetRun = (rivalStrength) => {
+    const s = new Simulation(tracks[0])
+    s.challenges.start('street')
+    s.challenges.run.started = true
+    stepSim(s, 10, {}, { rivalStrength, rivalComp: 50 })
+    return s.rivals[1].progress
+  }
+  assert(streetRun(120) > streetRun(65) + 40)
+})
+
+test('trained 2x32 ML Smart Rival drives real physics cleanly for 3 laps on both circuits and recovers from perturbations', () => {
+  const model = getSmartRivalModel()
+  assert(model)
+  assert.deepEqual(model.arch, [14, 32, 32, 3])
+  const jsonModel = JSON.parse(
+    fs.readFileSync(path.join(repoDir, 'assets', 'smart-rival-model.json'), 'utf8'),
+  )
+  assert.equal(jsonModel.w1.length, 14 * 32)
+  assert.equal(jsonModel.w2.length, 32 * 32)
+  assert.equal(jsonModel.w3.length, 32 * 3)
+
+  // Out-of-range inference inputs must remain finite and bounded
+  const extreme = inferSmartRival(new Float32Array(14).fill(99))
+  assert(extreme.steer >= -1 && extreme.steer <= 1)
+  assert(extreme.gas >= 0 && extreme.gas <= 1)
+  assert(extreme.brake >= 0 && extreme.brake <= 1)
+
+  for (const track of tracks.slice(2)) {
+    const sim = new Simulation(track)
+    sim.countdown = 0
+    const mlCar = sim.cars[0]
+    assert.equal(mlCar.ml, true)
+    assert(mlCar.suspension)
+
+    // Run until ML rival completes 3 full laps
+    let maxOffset = 0
+    for (let i = 0; i < 120 * 165 && !mlCar.finish; i++) {
+      // Keep player cruising safely behind/clear so test measures autonomous ML driving
+      sim.tick(1 / 120, { gas: false }, { trans: 'auto', rivalStrength: 100, rivalComp: 50, smartRival: true })
+      assert(Number.isFinite(mlCar.x) && Number.isFinite(mlCar.z) && Number.isFinite(mlCar.speed))
+      maxOffset = Math.max(maxOffset, Math.abs(mlCar.trackOffset || 0))
+    }
+    assert(mlCar.finish > 0, `${track.name} ML rival should finish 3 laps`)
+    assert(mlCar.progress >= LAPS * sim.road.length)
+    assert(maxOffset < 9.4, `${track.name} ML rival stayed on asphalt (maxOffset=${maxOffset.toFixed(2)})`)
+  }
+
+  // Perturbation recovery test: knock ML rival +7.5 m wide and +0.2 rad off-heading at 42 m/s
+  const sim = new Simulation(tracks[2])
+  sim.countdown = 0
+  const mlCar = sim.cars[0]
+  const pose = sim.road.at(80, 7.5)
+  Object.assign(mlCar, pose, { progress: 80, yaw: pose.yaw + 0.2, speed: 42, side: 2.5, gear: 4 })
+  stepSim(sim, 5, {}, { rivalStrength: 100, rivalComp: 50, smartRival: true })
+  assert(Math.abs(mlCar.trackOffset) < 7.2 && mlCar.speed > 20)
+
+  // Toggling smartRival: false switches car 0 cleanly to rail mode
+  const simOff = new Simulation(tracks[2])
+  simOff.countdown = 0
+  stepSim(simOff, 3, {}, { smartRival: false })
+  assert(simOff.cars[0].progress > 10)
+})
+
+test('accurate steering controls: analog steer/pedals, custom steering degrees, Ackermann geometry and assist toggle', () => {
+  // Analog partial steering vs full steering
+  const runAnalog = (steer, steerAngle = 33, wheelDeg = 'auto') => {
+    const s = new Simulation(tracks[0])
+    s.cars = []
+    s.p.speed = 12
+    stepSim(s, 0.35, { steer, gas: 0.4 }, { steerAngle, wheelDeg })
+    return { steer: s.p.steer, deg: s.p.steerDeg, wheelDeg: s.p.wheelDeg, wheels: s.p.suspension.wheels }
+  }
+  const quarter = runAnalog(0.25)
+  const full = runAnalog(1.0)
+  assert(quarter.steer > 0 && quarter.steer < full.steer * 0.4)
+  assert(Math.abs(full.deg - (full.steer * 180) / Math.PI) < 1e-6)
+  // Ackermann check: turning right -> right (inner) wheel angle > left (outer) wheel angle
+  assert(full.wheels[1].steer > full.wheels[0].steer)
+
+  // Custom steering angle degrees: 42 deg gives larger lock than 33 deg, which gives larger lock than 24 deg
+  const a24 = runAnalog(1.0, 24)
+  const a33 = runAnalog(1.0, 33)
+  const a42 = runAnalog(1.0, 42)
+  assert(a24.deg < a33.deg && a33.deg < a42.deg)
+  assert(Number.isFinite(a42.wheels[0].steer) && Number.isFinite(a42.wheels[1].steer))
+
+  // Custom wheel rotation degrees (360 vs 900) scales wheelDeg accurately
+  const w360 = runAnalog(1.0, 33, '360')
+  const w900 = runAnalog(1.0, 33, '900')
+  assert(Math.abs(w900.wheelDeg / w360.wheelDeg - 2.5) < 0.02)
+
+  // Analog partial throttle accelerates less than full throttle
+  const gasTest = (gas) => {
+    const s = new Simulation(tracks[0])
+    s.cars = []
+    stepSim(s, 2, { gas })
+    return s.p.speed
+  }
+  const lowGas = gasTest(0.35)
+  const highGas = gasTest(1.0)
+  assert(lowGas > 2 && lowGas < highGas * 0.7)
+
+  // Countersteer assist toggle: disabling assist removes automatic steer response to pure lateral slide
+  const slideSteer = (steerAssist) => {
+    const s = new Simulation(tracks[0])
+    s.cars = []
+    Object.assign(s.p, { speed: 22, side: 6 })
+    stepSim(s, 0.15, {}, { steerAssist })
+    return s.p.steer
+  }
+  assert(Math.abs(slideSteer(true)) > 0.05)
+  assert(Math.abs(slideSteer(false)) < 1e-5)
+})
+
+test('fixed-timestep interpolation blends positions, takes shortest yaw arc across pi and snaps on reset', () => {
+  const sim = new Simulation(tracks[0])
+  sim.cars = []
+  Object.assign(sim.p, { x: 0, z: 0, yaw: 3.1, speed: 25 })
+  sim.capturePrev()
+  Object.assign(sim.p, { x: 0.6, z: -0.8, yaw: -3.1 })
+  const out = { wheels: Array.from({ length: 4 }, () => ({ height: 0, spin: 0, steer: 0 })) }
+  sim.poseAt(0, out)
+  assert(Math.abs(out.x - 0) < 1e-9 && Math.abs(out.yaw - 3.1) < 1e-9)
+  sim.poseAt(1, out)
+  assert(Math.abs(out.x - 0.6) < 1e-9 && Math.abs(angle(out.yaw - -3.1)) < 1e-9)
+  sim.poseAt(0.5, out)
+  assert(Math.abs(out.x - 0.3) < 1e-9 && Math.abs(out.z - -0.4) < 1e-9)
+  // Shortest arc between +3.1 and -3.1 passes through +/-PI, NOT through 0!
+  assert(Math.abs(Math.abs(angle(out.yaw)) - Math.PI) < 0.01)
+
+  // Large teleport jump (>15m) snaps immediately rather than smearing across the map
+  Object.assign(sim.p, { x: 40, z: -50 })
+  sim.poseAt(0.25, out)
+  assert(Math.abs(out.x - 40) < 1e-9)
+
+  // Reset snaps prevP so alpha=0 does not smear from old coordinates
+  sim.p.x = 500
+  sim.reset()
+  sim.poseAt(0, out)
+  assert(Math.abs(out.x - sim.p.x) < 1e-9)
+})
+
+test('compressed assets load cleanly via vendored GLTFLoader + MeshoptDecoder and road textures are 1K WebP', async () => {
+  const supraPath = path.join(repoDir, 'assets', 'supra.glb')
+  const supraSize = fs.statSync(supraPath).size
+  assert(supraSize < 4 * 1024 * 1024, `supra.glb should be < 4 MB, got ${supraSize}`)
+
+  let roadBytes = 0
+  for (const name of ['diff', 'nor_gl', 'arm']) {
+    assert(!fs.existsSync(path.join(repoDir, 'assets', name + '.jpg')), `${name}.jpg should be removed`)
+    const p = path.join(repoDir, 'assets', name + '.webp')
+    assert(fs.existsSync(p), `${name}.webp should exist`)
+    roadBytes += fs.statSync(p).size
+  }
+  assert(roadBytes < 1.6 * 1024 * 1024, `road WebP textures should be < 1.6 MB total, got ${roadBytes}`)
+
+  // Load compressed supra.glb through actual vendored GLTFLoader + MeshoptDecoder
+  globalThis.self = globalThis
+  globalThis.Image = class {
+    set src(_) {
+      this.width = 1
+      this.height = 1
+      queueMicrotask(() => this.onload?.())
+    }
+  }
+  globalThis.createImageBitmap = async () => ({ width: 16, height: 16, close() {} })
+
+  const buf = fs.readFileSync(supraPath)
+  const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)
+  await MeshoptDecoder.ready
+  const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
+  const gltf = await new Promise((resolve, reject) => loader.parse(ab, '', resolve, reject))
+  gltf.scene.updateMatrixWorld(true)
+
+  const mats = new Set(),
+    parents = new Set()
+  let meshCount = 0
+  gltf.scene.traverse((o) => {
+    if (!o.isMesh) return
+    meshCount++
+    mats.add(o.material.name)
+    parents.add(o.parent?.name || '')
+  })
+  assert.equal(meshCount, 142)
+  for (const reqMat of ['esta80', 'esta80_glass', 'esta80_brake', 'mirror', 'sdd_leather']) {
+    assert(mats.has(reqMat), `Missing required material ${reqMat}`)
+  }
+  assert(parents.has('esta80_steer'), 'Missing esta80_steer parent node for cockpit steering wheel')
+
+  // Verify deformation works cleanly on quantized/meshopt geometry
+  const body = new T.Group()
+  const orient = new T.Matrix4().makeRotationY(Math.PI).setPosition(0, -0.01, 0)
+  gltf.scene.traverse((o) => {
+    if (!o.isMesh || /wheel/i.test(o.parent?.name || '')) return
+    const m = new T.Mesh(o.geometry, o.material)
+    m.matrixAutoUpdate = false
+    m.matrix.copy(orient).multiply(o.matrixWorld)
+    body.add(m)
+  })
+  const update = bodyDamage(body)
+  const st = damageState()
+  accumulate(st, impactAt({ yaw: 0 }, false, 24, 0, 1, 3))
+  update(st)
+  assert(body.children.some((ch) => ch.userData.pristine))
+})
+
+test('all DOM element IDs referenced in main.js exist in index.html', () => {
+  const html = fs.readFileSync(path.join(repoDir, 'index.html'), 'utf8')
+  const js = fs.readFileSync(path.join(repoDir, 'main.js'), 'utf8')
+  const idsInHtml = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]))
+  const idsInJs = new Set([...js.matchAll(/\$\('([^']+)'\)/g)].map((m) => m[1]))
+  // Also check settings loop keys in main.js
+  for (const k of [
+    'sens',
+    'steerAngle',
+    'wheelDeg',
+    'steerAssist',
+    'rivalStrength',
+    'rivalComp',
+    'smartRival',
+    'roadMotion',
+    'trans',
+    'quality',
+    'daytime',
+    'weather',
+    'audio',
+    'haptic',
+  ]) {
+    idsInJs.add(k)
+  }
+  const missing = [...idsInJs].filter((id) => !idsInHtml.has(id))
+  assert.deepEqual(missing, [], `IDs referenced in main.js missing from index.html: ${missing.join(', ')}`)
+})
