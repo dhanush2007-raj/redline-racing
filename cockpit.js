@@ -178,16 +178,16 @@ export function cockpit(body, f1) {
       const p = sim.p
       const steer = ip ? ip.steer : p.steer
       const ratio = sim.wheelRatio || (f1 ? 8.18 : 17.42)
-      wheel.rotation.z = -steer * ratio
+      const rawRot = -steer * ratio
+      wheel.rotation.z = f1 ? Math.max(-Math.PI, Math.min(Math.PI, rawRot)) : rawRot
       if (f1) {
         column.position.z = active ? -0.605 : anchor.z
         column.position.y = active ? 0.65 : anchor.y
       }
       // The street wheel has several turns of lock. Feed the rim through
       // the gloves after the driver's arms reach their comfortable range.
-      grip.rotation.z = f1
-        ? Math.max(-2.35, Math.min(2.35, wheel.rotation.z))
-        : 1.51 * Math.tanh(wheel.rotation.z / 1.51)
+      // On the F1 butterfly yoke, keep both hands locked onto the fixed grips.
+      grip.rotation.z = f1 ? wheel.rotation.z : 1.51 * Math.tanh(wheel.rotation.z / 1.51)
       arms(active)
       for (const o of glass) o.visible = !active
       for (const [o, mat] of mirrors) o.material = active ? mirrorMat : mat

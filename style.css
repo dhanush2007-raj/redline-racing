@@ -360,11 +360,60 @@ h2 {
   color: var(--lime);
   border-color: currentColor;
 }
-label {
+label,
+.setting-row {
   min-height: 55px;
   justify-content: space-between;
   gap: 8px;
   border-bottom: 1px solid #ffffff18;
+}
+.setting-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.setting-row label {
+  min-height: 0;
+  border-bottom: 0;
+  gap: 0;
+  white-space: nowrap;
+}
+.chip {
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid #ffffff38;
+  background: #ffffff0e;
+  color: #b7c2d6;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.chip[aria-pressed='true'] {
+  background: var(--lime);
+  border-color: var(--lime);
+  color: #080c10;
+}
+.setting-row output {
+  margin-left: 0;
+  min-width: 2.2em;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.setting-row input[type='range'] {
+  width: 30%;
+}
+@media (max-width: 420px) {
+  .setting-row {
+    flex-wrap: wrap;
+    padding: 8px 0;
+    row-gap: 6px;
+  }
+  .setting-row input[type='range'] {
+    width: 100%;
+  }
 }
 input[type='range'] {
   min-width: 70px;

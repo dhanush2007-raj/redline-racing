@@ -604,6 +604,47 @@ export class Simulation {
       p.shift = this.race ? 0.065 : 0.19
     }
   }
+  syncSteering(settings = {}) {
+    const p = this.p
+    const rawAngle = settings.steerAngle
+    let baseLock
+    if (rawAngle === undefined) {
+      baseLock = this.race ? 0.52 : 0.58
+    } else if (rawAngle === 'auto' || rawAngle === null || rawAngle === '' || +rawAngle === 0) {
+      baseLock = ((this.race ? AUTO_STEER_ANGLE.race : AUTO_STEER_ANGLE.street) * Math.PI) / 180
+    } else {
+      const parsed = Number(rawAngle)
+      baseLock = Number.isFinite(parsed)
+        ? (clamp(parsed, 16, 42) * Math.PI) / 180
+        : ((this.race ? AUTO_STEER_ANGLE.race : AUTO_STEER_ANGLE.street) * Math.PI) / 180
+    }
+    const capLock = rawAngle === undefined ? Math.max(0.64, baseLock * 1.1) : baseLock
+    const rawWheel = settings.wheelDeg
+    const parsedWheel =
+      rawWheel != null && rawWheel !== '' && rawWheel !== 'auto' ? Number(rawWheel) : NaN
+    const lockToLock =
+      Number.isFinite(parsedWheel) && parsedWheel > 0
+        ? clamp(parsedWheel, 180, 1080)
+        : this.race
+          ? AUTO_WHEEL_DEG.race
+          : AUTO_WHEEL_DEG.street
+    this.wheelRatio = ((lockToLock * Math.PI) / 360) / baseLock
+    const refLock = this.race ? 0.52 : 0.58
+    const speedKnee =
+      rawAngle === undefined
+        ? this.race
+          ? 158
+          : 96
+        : (this.race ? 158 : 96) * Math.pow(refLock / baseLock, 0.85)
+    const speed = abs(p.speed)
+    const maxLock = Math.min(capLock, baseLock / (1 + speed ** 2 / speedKnee))
+    p.steer = clamp(p.steer, -capLock, capLock)
+    p.steerDeg = (p.steer * 180) / Math.PI
+    p.baseLockDeg = (baseLock * 180) / Math.PI
+    p.maxLockDeg = (maxLock * 180) / Math.PI
+    p.wheelDeg = p.steerDeg * this.wheelRatio
+    return { rawAngle, baseLock, capLock, maxLock }
+  }
   // Tire forces are expressed as acceleration at the centre of mass.
   tick(dt, input, settings = {}) {
     if (this.finished) return
@@ -612,6 +653,7 @@ export class Simulation {
     this.rivalStrength = clamp(settings.rivalStrength ?? DEFAULT_RIVAL_STRENGTH, 50, 125)
     this.rivalComp = clamp(settings.rivalComp ?? DEFAULT_RIVAL_COMP, 0, 100)
     this.smartRival = settings.smartRival ?? DEFAULT_SMART_RIVAL
+    const steerCfg = this.syncSteering(settings)
     this.climate.tick(dt, settings)
     const p = this.p,
       { mass, wheelbase: L, idle, red, caps, power, drag, grip } = this.spec
@@ -666,36 +708,10 @@ export class Simulation {
     const demand = hasAnalogSteer
       ? Math.sign(rawDemand) * Math.pow(abs(rawDemand), analogExpo)
       : rawDemand
-    const rawAngle = settings.steerAngle
-    let baseLock
-    if (rawAngle === undefined) {
-      baseLock = this.race ? 0.52 : 0.58
-    } else if (rawAngle === 'auto' || rawAngle === null || rawAngle === '' || +rawAngle === 0) {
-      baseLock = ((this.race ? AUTO_STEER_ANGLE.race : AUTO_STEER_ANGLE.street) * Math.PI) / 180
-    } else {
-      const parsed = Number(rawAngle)
-      baseLock = Number.isFinite(parsed)
-        ? (clamp(parsed, 16, 42) * Math.PI) / 180
-        : ((this.race ? AUTO_STEER_ANGLE.race : AUTO_STEER_ANGLE.street) * Math.PI) / 180
-    }
-    const capLock =
-      rawAngle === undefined ? Math.max(0.64, baseLock * 1.1) : Math.max(baseLock * 1.15, baseLock + 0.04)
-    const rawWheel = settings.wheelDeg
-    const lockToLock =
-      rawWheel != null && rawWheel !== '' && rawWheel !== 'auto' && Number.isFinite(+rawWheel)
-        ? clamp(+rawWheel, 180, 1080)
-        : this.race
-          ? AUTO_WHEEL_DEG.race
-          : AUTO_WHEEL_DEG.street
-    this.wheelRatio = ((lockToLock * Math.PI) / 360) / baseLock
+    const { rawAngle, baseLock, capLock, maxLock } = steerCfg
     const assistOn = settings.steerAssist ?? DEFAULT_STEER_ASSIST
     const beta = Math.atan2(v, Math.max(speed, 4))
-    // Scale the speed-attenuation knee gently with baseLock so realistic low-speed racks
-    // (e.g. 16°-22° F1) keep high-speed stability without starving mid-speed cornering authority.
-    const refLock = this.race ? 0.52 : 0.58
-    const speedKnee = (this.race ? 158 : 96) * Math.pow(refLock / baseLock, 0.75)
     // Filter digital directions, but allow a faster change of lock when catching a slide.
-    const maxLock = Math.min(capLock, baseLock / (1 + speed ** 2 / speedKnee))
     const counter = assistOn ? clamp((abs(beta) - 0.055) * 4, 0, 1) * (u > 4 ? 1 : 0) : 0
     const assist = assistOn ? clamp(beta * 0.74, -0.43, 0.43) * counter * (1 - p.hand * 0.76) : 0
     // Keep short taps usable at speed. A reversal crosses centre sooner
@@ -703,7 +719,9 @@ export class Simulation {
     const fast = clamp((speed - 22) / 32, 0, 1)
     // Preserve the parking turning circle and ramp in the extra lock as the car pulls away.
     const rolling = clamp((speed - 3) / 7, 0, 1)
-    const gain = hasAnalogSteer ? 1 : 1 + (sensitivity - 1) * (0.52 - 0.24 * fast) * rolling
+    const gainSlope =
+      rawAngle !== undefined && sensitivity < 1 ? 0.22 - 0.08 * fast : 0.52 - 0.24 * fast
+    const gain = hasAnalogSteer ? 1 : 1 + (sensitivity - 1) * gainSlope * rolling
     const steering = clamp(demand * maxLock * gain + assist, -capLock, capLock)
     const reversing = demand * p.steer < 0
     const response = hasAnalogSteer

@@ -120,10 +120,20 @@
             >Steering sensitivity <output id="percent" for="sens"></output
             ><input id="sens" type="range" min="20" max="100" step="5"
           /></label>
-          <label
-            >Max steering angle <output id="steerAngleOut" for="steerAngle"></output
-            ><input id="steerAngle" type="range" min="15" max="42" step="1"
-          /></label>
+          <div class="setting-row">
+            <label for="steerAngle">Max steering angle</label>
+            <button
+              id="steerAngleAuto"
+              type="button"
+              class="chip"
+              aria-pressed="true"
+              title="Use realistic per-vehicle lock (31° Supra / 22° F1)"
+            >
+              Auto
+            </button>
+            <output id="steerAngleOut" for="steerAngle"></output>
+            <input id="steerAngle" type="range" min="16" max="42" step="1" />
+          </div>
           <label
             >Steering wheel lock<select id="wheelDeg">
               <option value="auto">Auto (1080° / 360°)</option>

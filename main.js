@@ -104,7 +104,6 @@ if (
 }
 const allowedWheelDegs = new Set(['auto', '270', '360', '540', '720', '900', '1080'])
 settings.wheelDeg = allowedWheelDegs.has(String(settings.wheelDeg)) ? String(settings.wheelDeg) : 'auto'
-const STEER_ANGLE_AUTO_VAL = 15
 if (!settings.keys.events) {
   const used = Object.values(settings.keys)
   settings.keys.events = [
@@ -140,17 +139,21 @@ function syncSimSettings() {
   sim.rivalStrength = clamp(settings.rivalStrength ?? DEFAULT_RIVAL_STRENGTH, 50, 125)
   sim.rivalComp = clamp(settings.rivalComp ?? DEFAULT_RIVAL_COMP, 0, 100)
   sim.smartRival = settings.smartRival ?? DEFAULT_SMART_RIVAL
+  sim.syncSteering(settings)
 }
 function updateSteerAngleOutput() {
   const activeRace = sim ? sim.race : tracks[selected].race
   const autoDeg = activeRace ? AUTO_STEER_ANGLE.race : AUTO_STEER_ANGLE.street
   const isAuto = settings.steerAngle === 'auto'
-  $('steerAngleOut').value = isAuto ? 'Auto (' + autoDeg + '°)' : settings.steerAngle + '°'
+  const activeDeg = isAuto ? autoDeg : settings.steerAngle
+  $('steerAngle').value = activeDeg
+  $('steerAngleOut').value = activeDeg + '°'
+  $('steerAngleAuto').setAttribute('aria-pressed', String(isAuto))
   $('steerAngle').setAttribute(
     'aria-valuetext',
     isAuto
       ? 'Auto (' + autoDeg + ' degrees for current vehicle)'
-      : settings.steerAngle + ' degrees',
+      : activeDeg + ' degrees',
   )
 }
 function save() {
@@ -264,18 +267,22 @@ document.querySelectorAll('.settings').forEach(
       ]) {
         const c = $(k),
           check = c.type === 'checkbox'
-        c[check ? 'checked' : 'value'] =
-          k === 'steerAngle' && settings[k] === 'auto' ? STEER_ANGLE_AUTO_VAL : settings[k]
+        if (k !== 'steerAngle') c[check ? 'checked' : 'value'] = settings[k]
         c.oninput = () => {
           if (k === 'steerAngle') {
-            const v = +c.value
-            settings.steerAngle = v <= STEER_ANGLE_AUTO_VAL ? 'auto' : clamp(v, 16, 42)
+            settings.steerAngle = clamp(+c.value, 16, 42)
           } else {
             settings[k] = check ? c.checked : c.type === 'range' ? +c.value : c.value
           }
           save()
           if (k === 'haptic') buzz(50)
         }
+      }
+      $('steerAngleAuto').onclick = () => {
+        const activeRace = sim ? sim.race : tracks[selected].race
+        const autoDeg = activeRace ? AUTO_STEER_ANGLE.race : AUTO_STEER_ANGLE.street
+        settings.steerAngle = settings.steerAngle === 'auto' ? autoDeg : 'auto'
+        save()
       }
       updateSteerAngleOutput()
       $('hapticNote').textContent =
