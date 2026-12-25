@@ -21,6 +21,7 @@ export class Challenges {
         id: 'street',
         name: c ? 'Ocean Drive' : 'Shinjuku Dash',
         route: city.street,
+        timeLimit: c ? 90 : 70,
         targets: [3, 2, 1],
         description: 'Beat three drivers across downtown.',
       },
@@ -29,6 +30,7 @@ export class Challenges {
         name: c ? 'Vista Run' : 'Cedar Run',
         route: city.region,
         mountain: true,
+        timeLimit: c ? 450 : 360,
         targets: [3, 2, 1],
         description: 'Race three rivals over the full mountain route.',
       },
@@ -61,6 +63,7 @@ export class Challenges {
     if (!this.sim.race) this.sim.countdown = 0
     this.run = null
     this.result = null
+    this.timedOut = null
     this.points = 0
     this.factor = 1
     this.combo = 0
@@ -80,7 +83,8 @@ export class Challenges {
     if (!event) return
     const sim = this.sim
     this.launch(event.route ? 15 : id === 'drift' ? sim.city.length * 0.3 : 20, event.route)
-    this.run = { event, elapsed: 0, index: 0, score: 0, started: false }
+    this.timedOut = null
+    this.run = { event, elapsed: 0, index: 0, score: 0, started: false, timeLimit: event.timeLimit ?? null }
     if (event.route) {
       prepareRivals(sim, this.run)
       sim.countdown = 3
@@ -108,11 +112,32 @@ export class Challenges {
     if (this.run.event.id === 'trap') return this.trap
     return null
   }
+  get timeRemaining() {
+    const r = this.run
+    if (!r || r.timeLimit == null) return null
+    return Math.max(0, r.timeLimit - r.elapsed)
+  }
   finish(value) {
     const { event } = this.run
     this.result = { event, value, stars: medals(event, value) }
     if (this.run?.event.route) this.restoreTraffic()
     this.run = null
+    this.sim.cue?.('finish')
+  }
+  timeout() {
+    const r = this.run
+    if (!r) return
+    const { event } = r
+    if (event.route) this.restoreTraffic()
+    if (!this.sim.race) this.sim.countdown = 0
+    this.run = null
+    this.result = null
+    this.timedOut = { event, elapsed: r.elapsed, timeLimit: r.timeLimit }
+    this.combo = 0
+    this.points = 0
+    this.factor = 1
+    this.toast = 'Time up · ' + event.name
+    this.wait = 3.2
     this.sim.cue?.('finish')
   }
   award(text, amount) {
@@ -186,6 +211,9 @@ export class Challenges {
       }
     }
     if (r?.event.id === 'drift' && r.elapsed >= 45) this.finish(r.score)
+    if (this.run?.timeLimit != null && this.run.started && this.run.elapsed >= this.run.timeLimit) {
+      this.timeout()
+    }
     this.lastX = p.x
     this.lastZ = p.z
   }

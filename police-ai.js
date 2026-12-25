@@ -1,16 +1,22 @@
 import { POLICE_AI_MODEL } from './police-ai-weights.js'
 
-const { sin, cos, abs, hypot, atan2, tanh, exp, sqrt, min, max, round } = Math
+const { sin, cos, abs, hypot, atan2, atan, tanh, exp, sqrt, min, max, round, floor, ceil } = Math
 const clamp = (v, a, b) => max(a, min(b, v))
 const wrap = (v, n) => ((v % n) + n) % n
 const wrapAngle = (v) => wrap(v + Math.PI, Math.PI * 2) - Math.PI
 const sigmoid = (x) => 1 / (1 + exp(-clamp(x, -20, 20)))
 
-export const POLICE_INPUT_DIM = 13
-export const POLICE_HIDDEN_DIM = 32
+export const POLICE_INPUT_DIM = 20
+export const POLICE_HIDDEN_DIM = 48
 export const POLICE_OUTPUT_DIM = 3
 export const POLICE_CRASH_THRESHOLD = 2 // > 2 crashes (i.e. 3rd crash) triggers pursuit
 export const POLICE_PURSUIT_SECONDS = 70
+
+const POLICE_WHEELBASE = 2.76
+const SAMPLE_COUNT = 15
+const SAMPLE_DS = 7.5
+const DIAG_COS = cos(0.488692) // cos(28 deg)
+const DIAG_SIN = sin(0.488692) // sin(28 deg)
 
 let activePoliceModel = POLICE_AI_MODEL
 
@@ -22,108 +28,793 @@ export function getPoliceModel() {
   return activePoliceModel
 }
 
-// Pre-allocated 7x7 city-grid BFS buffers (49 nodes, zero GC churn at 120 Hz).
+// Pre-allocated 7x7 city-grid Dijkstra buffers (49 nodes, zero GC churn at 120 Hz).
 const GRID_N = 7
 const GRID_SIZE = GRID_N * GRID_N
-const bfsParent = new Int8Array(GRID_SIZE)
-const bfsDist = new Float32Array(GRID_SIZE)
-const bfsQueue = new Int8Array(GRID_SIZE)
+const dijDist = new Float32Array(GRID_SIZE)
+const dijParent = new Int8Array(GRID_SIZE)
+const dijVisited = new Uint8Array(GRID_SIZE)
+const pathNodeX = new Int8Array(GRID_SIZE)
+const pathNodeZ = new Int8Array(GRID_SIZE)
+
+// Pre-allocated world-space trajectory sample buffers (zero GC churn at 120 Hz).
+const sampX = new Float64Array(SAMPLE_COUNT)
+const sampZ = new Float64Array(SAMPLE_COUNT)
+const sampYaw = new Float64Array(SAMPLE_COUNT)
+
+// Pre-allocated sensor scratch structs.
+const wallScratch = {
+  leftClear: 10,
+  rightClear: 10,
+  frontClear: 45,
+  frontLeftClear: 36,
+  frontRightClear: 36,
+}
+const obsScratch = {
+  obsDist: 36,
+  obsLat: 0,
+  obsClosing: 0,
+  inLaneGap: 36,
+  inLaneLeadSpeed: 40,
+  leftBlocked: false,
+  rightBlocked: false,
+  trafficPenalty: 0,
+}
 
 function nodeId(ix, iz) {
   return (ix + 3) * GRID_N + (iz + 3)
 }
 
-// Find next grid intersection (ix, iz) on shortest path from start to goal on the 7x7 city grid.
-export function nextCityIntersection(startIx, startIz, goalIx, goalIz, sx, sz) {
+// Exact Dijkstra over 49 grid intersections weighted by block lengths (sx vs sz).
+// Populates pathNodeX[0..len-1], pathNodeZ[0..len-1] from start -> goal and returns path length.
+function solveGridPath(startIx, startIz, goalIx, goalIz, sx, sz) {
   const sIx = clamp(round(startIx), -3, 3)
   const sIz = clamp(round(startIz), -3, 3)
   const gIx = clamp(round(goalIx), -3, 3)
   const gIz = clamp(round(goalIz), -3, 3)
   const start = nodeId(sIx, sIz)
   const goal = nodeId(gIx, gIz)
-  if (start === goal) return { ix: gIx, iz: gIz, nextIx: gIx, nextIz: gIz }
+  if (start === goal) {
+    pathNodeX[0] = gIx
+    pathNodeZ[0] = gIz
+    return 1
+  }
 
-  bfsDist.fill(1e9)
-  bfsParent.fill(-1)
-  bfsDist[start] = 0
-  let head = 0,
-    tail = 0
-  bfsQueue[tail++] = start
+  dijDist.fill(1e9)
+  dijParent.fill(-1)
+  dijVisited.fill(0)
+  dijDist[start] = 0
 
-  // Dijkstra/SPFA over 49 grid nodes weighted by real block lengths (sx vs sz).
-  while (head < tail) {
-    const u = bfsQueue[head++]
-    const ux = Math.floor(u / GRID_N) - 3
+  for (let iter = 0; iter < GRID_SIZE; iter++) {
+    let u = -1,
+      best = 1e9
+    for (let i = 0; i < GRID_SIZE; i++) {
+      if (!dijVisited[i] && dijDist[i] < best) {
+        best = dijDist[i]
+        u = i
+      }
+    }
+    if (u === -1 || u === goal) break
+    dijVisited[u] = 1
+    const ux = floor(u / GRID_N) - 3
     const uz = (u % GRID_N) - 3
-    const du = bfsDist[u]
     for (let k = 0; k < 4; k++) {
       const vx = ux + (k === 0 ? 1 : k === 1 ? -1 : 0)
       const vz = uz + (k === 2 ? 1 : k === 3 ? -1 : 0)
       if (vx < -3 || vx > 3 || vz < -3 || vz > 3) continue
       const v = nodeId(vx, vz)
-      const w = k < 2 ? sx : sz
-      if (du + w < bfsDist[v]) {
-        bfsDist[v] = du + w
-        bfsParent[v] = u
-        if (tail < GRID_SIZE * 4) bfsQueue[tail++ % GRID_SIZE] = v
+      if (dijVisited[v]) continue
+      const nd = best + (k < 2 ? sx : sz)
+      if (nd < dijDist[v]) {
+        dijDist[v] = nd
+        dijParent[v] = u
       }
     }
   }
 
-  let cur = goal,
-    prev = goal
-  let guard = 0
-  while (cur !== start && cur !== -1 && guard++ < GRID_SIZE) {
-    prev = cur
-    cur = bfsParent[cur]
+  let count = 0
+  let cur = goal
+  while (cur !== -1 && count < GRID_SIZE) {
+    pathNodeX[count] = floor(cur / GRID_N) - 3
+    pathNodeZ[count] = (cur % GRID_N) - 3
+    count++
+    if (cur === start) break
+    cur = dijParent[cur]
   }
-  const firstX = Math.floor(prev / GRID_N) - 3
-  const firstZ = (prev % GRID_N) - 3
-  // Also find the step after first so we can anticipate turns smoothly.
-  let after = goal,
-    nextAfter = prev
-  guard = 0
-  while (after !== prev && after !== -1 && guard++ < GRID_SIZE) {
-    nextAfter = after
-    after = bfsParent[after]
+  // Reverse in place so index 0 is start and count-1 is goal.
+  for (let i = 0, j = count - 1; i < j; i++, j--) {
+    const tx = pathNodeX[i],
+      tz = pathNodeZ[i]
+    pathNodeX[i] = pathNodeX[j]
+    pathNodeZ[i] = pathNodeZ[j]
+    pathNodeX[j] = tx
+    pathNodeZ[j] = tz
   }
-  const nextX = Math.floor(nextAfter / GRID_N) - 3
-  const nextZ = (nextAfter % GRID_N) - 3
-  return { ix: firstX, iz: firstZ, nextIx: nextX, nextIz: nextZ }
+  return count
 }
 
-// Compute clearance to walls on left/right of the police car in meters [0..10].
-export function probeSideWalls(sim, cop) {
+// Find next grid intersection (ix, iz) on shortest path from start to goal on the 7x7 city grid.
+export function nextCityIntersection(startIx, startIz, goalIx, goalIz, sx, sz) {
+  const len = solveGridPath(startIx, startIz, goalIx, goalIz, sx, sz)
+  if (len <= 1) return { ix: pathNodeX[0], iz: pathNodeZ[0], nextIx: pathNodeX[0], nextIz: pathNodeZ[0] }
+  const i1 = min(1, len - 1)
+  const i2 = min(2, len - 1)
+  return { ix: pathNodeX[i1], iz: pathNodeZ[i1], nextIx: pathNodeX[i2], nextIz: pathNodeZ[i2] }
+}
+
+// Zero-allocation boolean wall check matching city.wall() geometry (respecting open bypass/mountain gateways).
+function isWallAt(city, x, z, margin = 0.25) {
+  if (city.outside(x, z)) {
+    return abs(city.region.nearest(x, z).offset) > 8.9 - margin
+  }
+  if (city.bypass(x, z)) {
+    return abs(city.nearest(x, z).offset) > 8.9 - margin
+  }
+  const gz = z - city.g(x)
+  const lx = x - city.f(gz)
+  if (abs(gz) > city.Z + 9.0 - margin) return true
+  if (abs(lx) > city.X + 9.0 - margin) {
+    // Allow open gateway corridors at (x = +/-X, z = +/-sz).
+    if (abs(abs(gz) - city.sz) < 8.8) return false
+    return true
+  }
+  const dx = abs(lx - round(lx / city.sx) * city.sx)
+  const dz = abs(gz - round(gz / city.sz) * city.sz)
+  return dx > 9.2 - margin && dz > 9.2 - margin
+}
+
+// Fast zero-allocation wall raycast with 2-step binary refinement.
+function castWallRay(city, x0, z0, dx, dz, maxDist, step) {
+  for (let d = step; d <= maxDist + 1e-4; d += step) {
+    const dist = min(d, maxDist)
+    if (isWallAt(city, x0 + dx * dist, z0 + dz * dist, 0.25)) {
+      let lo = max(0, d - step),
+        hi = dist
+      let mid = 0.5 * (lo + hi)
+      if (isWallAt(city, x0 + dx * mid, z0 + dz * mid, 0.25)) hi = mid
+      else lo = mid
+      mid = 0.5 * (lo + hi)
+      if (isWallAt(city, x0 + dx * mid, z0 + dz * mid, 0.25)) hi = mid
+      else lo = mid
+      return 0.5 * (lo + hi)
+    }
+  }
+  return maxDist
+}
+
+// Zero-allocation 5-ray wall sensor (left -90, right +90, front 0, front-left -28, front-right +28).
+export function probeWallRays(out, sim, cop) {
+  const fx = sin(cop.yaw),
+    fz = -cos(cop.yaw)
   const rx = cos(cop.yaw),
     rz = sin(cop.yaw)
-  let leftClear = 10,
-    rightClear = 10
   if (sim.race) {
     const ref = sim.road.nearest(cop.x, cop.z)
     const dir = cos(ref.yaw - cop.yaw) >= 0 ? 1 : -1
     const edge = 12.2
     const signed = ref.offset * dir
-    leftClear = clamp(edge + signed, 0, 10)
-    rightClear = clamp(edge - signed, 0, 10)
-    return { leftClear, rightClear }
+    out.leftClear = clamp(edge + signed, 0, 10)
+    out.rightClear = clamp(edge - signed, 0, 10)
+    out.frontClear = 45
+    out.frontLeftClear = 36
+    out.frontRightClear = 36
+    return out
   }
   const city = sim.city
-  for (const side of [-1, 1]) {
-    let clear = 10
-    for (let d = 1.5; d <= 9.5; d += 2.0) {
-      let hit = false
-      city.wall(cop.x + side * rx * d, cop.z + side * rz * d, () => {
-        hit = true
-      })
-      if (hit) {
-        clear = d - 1.0
-        break
+  const onSpline = city.outside(cop.x, cop.z) || city.bypass(cop.x, cop.z)
+  const fwdStep = onSpline ? 4.5 : 3.0
+  const bx = cop.x + fx * 1.4,
+    bz = cop.z + fz * 1.4
+  out.leftClear = castWallRay(city, cop.x, cop.z, -rx, -rz, 10, 1.6)
+  out.rightClear = castWallRay(city, cop.x, cop.z, rx, rz, 10, 1.6)
+  out.frontClear = castWallRay(city, bx, bz, fx, fz, 45, fwdStep)
+  const flx = fx * DIAG_COS - rx * DIAG_SIN,
+    flz = fz * DIAG_COS - rz * DIAG_SIN
+  const frx = fx * DIAG_COS + rx * DIAG_SIN,
+    frz = fz * DIAG_COS + rz * DIAG_SIN
+  out.frontLeftClear = castWallRay(city, bx, bz, flx, flz, 36, fwdStep)
+  out.frontRightClear = castWallRay(city, bx, bz, frx, frz, 36, fwdStep)
+  return out
+}
+
+// Backward-compatible side wall clearance probe in meters [0..10].
+export function probeSideWalls(sim, cop) {
+  probeWallRays(wallScratch, sim, cop)
+  return { leftClear: wallScratch.leftClear, rightClear: wallScratch.rightClear }
+}
+
+// Zero-allocation obstacle & traffic scanner ahead and alongside the police car.
+function probeObstacles(out, sim, cop, includePlayer) {
+  out.obsDist = 36
+  out.obsLat = 0
+  out.obsClosing = 0
+  out.inLaneGap = 36
+  out.inLaneLeadSpeed = 60
+  out.leftBlocked = false
+  out.rightBlocked = false
+  out.trafficPenalty = 0
+  if (sim.race) return out
+
+  const fx = sin(cop.yaw),
+    fz = -cos(cop.yaw)
+  const rx = cos(cop.yaw),
+    rz = sin(cop.yaw)
+  const copSpeed = cop.speed || 0
+  let bestScore = 1e9
+
+  const inspect = (o) => {
+    if (!o || o.hidden || o === cop) return
+    const dx = o.x - cop.x,
+      dz = o.z - cop.z
+    if (abs(dx) > 40 || abs(dz) > 40) return
+    const ahead = dx * fx + dz * fz
+    const lat = dx * rx + dz * rz
+    if (ahead > -3.5 && ahead < 22) {
+      if (lat < -1.4 && lat > -4.6) out.leftBlocked = true
+      if (lat > 1.4 && lat < 4.6) out.rightBlocked = true
+    }
+    if (ahead <= 1.2 || ahead >= 36 || abs(lat) >= 4.5) return
+    const bumperGap = max(0, ahead - 4.6)
+    const oFx = sin(o.yaw),
+      oFz = -cos(o.yaw)
+    const oVx = oFx * (o.speed || 0) + cos(o.yaw) * (o.side || 0)
+    const oVz = oFz * (o.speed || 0) + sin(o.yaw) * (o.side || 0)
+    const leadProj = oVx * fx + oVz * fz
+    const closing = copSpeed - leadProj
+
+    const score = bumperGap + abs(lat) * 2.4
+    if (score < bestScore) {
+      bestScore = score
+      out.obsDist = bumperGap
+      out.obsLat = lat
+      out.obsClosing = closing
+    }
+    if (abs(lat) < 2.25 && bumperGap < out.inLaneGap) {
+      out.inLaneGap = bumperGap
+      out.inLaneLeadSpeed = leadProj
+    }
+    if (bumperGap < 12 && abs(lat) < 2.15) {
+      out.trafficPenalty = max(out.trafficPenalty, (12 - bumperGap) / 12)
+    }
+  }
+
+  if (includePlayer) inspect(sim.p)
+  for (let i = 0; i < sim.cars.length; i++) inspect(sim.cars[i])
+  const fleet = sim.policeFleet
+  if (fleet) {
+    for (let i = 0; i < fleet.length; i++) inspect(fleet[i])
+  }
+  return out
+}
+
+// Compute wall-safe circular fillet geometry at a 90-degree local-grid corner P0 -> P1 -> P2.
+// Populates sampX[0..SAMPLE_COUNT-1], sampZ[0..SAMPLE_COUNT-1] in WORLD coordinates.
+function sampleCityCornerChain(
+  city,
+  cLocX,
+  cLocZ,
+  p0x,
+  p0z,
+  p1x,
+  p1z,
+  p2x,
+  p2z,
+  p3x,
+  p3z,
+  hasP2,
+  hasP3,
+  lat1,
+  lat2,
+  exitSpline,
+  exitStartS,
+  exitDir,
+) {
+  const d1x = p1x - p0x,
+    d1z = p1z - p0z
+  const len1 = hypot(d1x, d1z)
+  let u1x = len1 > 0.5 ? d1x / len1 : 0
+  let u1z = len1 > 0.5 ? d1z / len1 : -1
+
+  // Snap to nearest cardinal direction on grid so local offsets remain strictly orthogonal to walls.
+  if (abs(u1x) >= abs(u1z)) {
+    u1x = u1x >= 0 ? 1 : -1
+    u1z = 0
+  } else {
+    u1x = 0
+    u1z = u1z >= 0 ? 1 : -1
+  }
+  const r1x = -u1z,
+    r1z = u1x
+
+  // Check corner 1 (at P1).
+  let hasTurn1 = false,
+    u2x = u1x,
+    u2z = u1z,
+    turnSign1 = 0
+  let len2 = 0
+  if (hasP2) {
+    const d2x = p2x - p1x,
+      d2z = p2z - p1z
+    len2 = hypot(d2x, d2z)
+    if (len2 > 0.5) {
+      if (abs(d2x) >= abs(d2z)) {
+        u2x = d2x >= 0 ? 1 : -1
+        u2z = 0
+      } else {
+        u2x = 0
+        u2z = d2z >= 0 ? 1 : -1
+      }
+      const cross = u1x * u2z - u1z * u2x
+      if (abs(cross) > 0.5) {
+        hasTurn1 = true
+        turnSign1 = cross > 0 ? 1 : -1
       }
     }
-    if (side < 0) leftClear = clear
-    else rightClear = clear
   }
-  return { leftClear, rightClear }
+
+  // Check corner 2 (at P2, for 2nd corner anticipation on short 102m blocks).
+  let hasTurn2 = false,
+    u3x = u2x,
+    u3z = u2z,
+    turnSign2 = 0
+  if (hasP2 && hasP3) {
+    const d3x = p3x - p2x,
+      d3z = p3z - p2z
+    if (hypot(d3x, d3z) > 0.5) {
+      if (abs(d3x) >= abs(d3z)) {
+        u3x = d3x >= 0 ? 1 : -1
+        u3z = 0
+      } else {
+        u3x = 0
+        u3z = d3z >= 0 ? 1 : -1
+      }
+      const cross2 = u2x * u3z - u2z * u3x
+      if (abs(cross2) > 0.5) {
+        hasTurn2 = true
+        turnSign2 = cross2 > 0 ? 1 : -1
+      }
+    }
+  }
+
+  // Helper to write a local-grid sample (or gateway spline sample) to world buffer.
+  const writeWorld = (k, lx, lz) => {
+    if (exitSpline) {
+      if (exitSpline === city && lx > city.X) {
+        const sExt = exitStartS + exitDir * (lx - city.X)
+        const pt = city.at(clamp(sExt, 0, city.length), clamp((lz - p1z) * exitDir, -6.2, 6.2))
+        sampX[k] = pt.x
+        sampZ[k] = pt.z
+        return
+      }
+      if (exitSpline === city.region && lx < -city.X) {
+        const sExt = exitStartS + exitDir * (-city.X - lx)
+        const pt = city.region.at(clamp(sExt, 0, city.region.length), clamp(-(lz - p1z) * exitDir, -6.2, 6.2))
+        sampX[k] = pt.x
+        sampZ[k] = pt.z
+        return
+      }
+    }
+    const clampedX = exitSpline ? lx : clamp(lx, -city.X - 6.0, city.X + 6.0)
+    const clampedZ = clamp(lz, -city.Z - 6.0, city.Z + 6.0)
+    const wx = clampedX + city.f(clampedZ)
+    sampX[k] = wx
+    sampZ[k] = clampedZ + city.g(wx)
+  }
+
+  if (!hasTurn1) {
+    // Straight through P1 (or single straight segment): evaluate optional corner at P2!
+    const lineBaseX = p1x + r1x * lat1
+    const lineBaseZ = p1z + r1z * lat1
+    if (hasTurn2) {
+      // Shift straight segment to turn at P2 instead.
+      return sampleCityCornerChain(
+        city,
+        cLocX,
+        cLocZ,
+        p0x,
+        p0z,
+        p2x,
+        p2z,
+        p3x,
+        p3z,
+        0,
+        0,
+        true,
+        false,
+        lat1,
+        lat2,
+        exitSpline,
+        exitStartS,
+        exitDir,
+      )
+    }
+    const sCar = (cLocX - lineBaseX) * u1x + (cLocZ - lineBaseZ) * u1z
+    for (let k = 0; k < SAMPLE_COUNT; k++) {
+      const s = sCar + k * SAMPLE_DS
+      writeWorld(k, lineBaseX + s * u1x, lineBaseZ + s * u1z)
+    }
+    return 0
+  }
+
+  // Exact circular fillet at 90-degree corner P1 with guaranteed inner-corner building clearance!
+  const in1 = turnSign1 * lat1
+  const in2 = turnSign1 * lat2
+  const maxIn = max(in1, in2)
+  const R = clamp(3.414 * max(2.2, 6.8 - maxIn), 8.5, 17.0)
+  const qx = p1x - in2 * u1x + in1 * u2x
+  const qz = p1z - in2 * u1z + in1 * u2z
+  const cx = qx - R * u1x + R * u2x
+  const cz = qz - R * u1z + R * u2z
+  const arcLen = R * (Math.PI * 0.5)
+
+  // Project car position in (u1, u2) basis relative to Q.
+  const rxQ = cLocX - qx,
+    rzQ = cLocZ - qz
+  const a = rxQ * u1x + rzQ * u1z
+  const b = rxQ * u2x + rzQ * u2z
+  let sCar
+  if (a < -R) sCar = a + R
+  else if (b > R) sCar = arcLen + (b - R)
+  else sCar = R * clamp(atan2(a + R, R - b), 0, Math.PI * 0.5)
+
+  // Optional 2nd corner fillet geometry at P2 if leg2 is finite and turns again.
+  let R2 = 14,
+    q2x = 0,
+    q2z = 0,
+    c2x = 0,
+    c2z = 0,
+    sEnter2 = 1e9,
+    arcLen2 = 0
+  if (hasTurn2) {
+    const in2a = turnSign2 * lat2
+    const in2b = turnSign2 * lat2
+    R2 = clamp(3.414 * max(2.2, 6.8 - max(in2a, in2b)), 8.5, 17.0)
+    q2x = p2x - in2b * u2x + in2a * u3x
+    q2z = p2z - in2b * u2z + in2a * u3z
+    c2x = q2x - R2 * u2x + R2 * u3x
+    c2z = q2z - R2 * u2z + R2 * u3z
+    arcLen2 = R2 * (Math.PI * 0.5)
+    const distQtoQ2 = (q2x - qx) * u2x + (q2z - qz) * u2z
+    sEnter2 = arcLen + max(0, distQtoQ2 - R - R2)
+  }
+
+  for (let k = 0; k < SAMPLE_COUNT; k++) {
+    const s = sCar + k * SAMPLE_DS
+    let lx, lz
+    if (s <= 0) {
+      lx = qx + (s - R) * u1x
+      lz = qz + (s - R) * u1z
+    } else if (s < arcLen) {
+      const th = s / R
+      lx = cx - R * cos(th) * u2x + R * sin(th) * u1x
+      lz = cz - R * cos(th) * u2z + R * sin(th) * u1z
+    } else if (!hasTurn2 || s <= sEnter2) {
+      const rem = s - arcLen
+      lx = qx + (R + rem) * u2x
+      lz = qz + (R + rem) * u2z
+    } else if (s < sEnter2 + arcLen2) {
+      const th2 = (s - sEnter2) / R2
+      lx = c2x - R2 * cos(th2) * u3x + R2 * sin(th2) * u2x
+      lz = c2z - R2 * cos(th2) * u3z + R2 * sin(th2) * u2z
+    } else {
+      const rem2 = s - (sEnter2 + arcLen2)
+      lx = q2x + (R2 + rem2) * u3x
+      lz = q2z + (R2 + rem2) * u3z
+    }
+    writeWorld(k, lx, lz)
+  }
+  return sCar - arcLen // positive once car has exited the fillet arc
+}
+
+// Sample a spline road (mountain pass or coastal bypass) smoothly, with seamless continuation into the city grid!
+function sampleSplinePath(city, spline, cS, dir, startOff, targetOff, exitGoalIx, exitGoalIz, isMountain) {
+  const len = spline.length
+  const gwIx = isMountain ? -3 : 3
+  const gwX = gwIx * city.sx
+
+  for (let k = 0; k < SAMPLE_COUNT; k++) {
+    const d = k * SAMPLE_DS
+    const s = cS + dir * d
+    const blend = clamp(d / 32, 0, 1)
+    const off = clamp(startOff + (targetOff - startOff) * blend, -6.2, 6.2)
+
+    if (s >= 0 && s <= len) {
+      const pt = spline.at(s, off)
+      sampX[k] = pt.x
+      sampZ[k] = pt.z
+    } else {
+      // Smooth continuation past gateway (0 at -sz, len at +sz) into the 7x7 city grid!
+      const atNorth = s < 0
+      const rem = atNorth ? -s : s - len
+      const gwIz = atNorth ? -1 : 1
+      const gwZ = gwIz * city.sz
+      // Incoming direction into the city from the gateway.
+      const inX = isMountain ? 1 : -1
+      const inZ = 0
+      const hop = nextCityIntersection(gwIx, gwIz, exitGoalIx, exitGoalIz, city.sx, city.sz)
+      const outDx = (hop.ix - gwIx) * city.sx
+      const outDz = (hop.iz - gwIz) * city.sz
+      const outLen = hypot(outDx, outDz)
+      let lx, lz
+      if (outLen > 0.5 && abs(outDz) > abs(outDx)) {
+        // 90-degree turn onto north/south outer boulevard at gateway!
+        const u2z = outDz > 0 ? 1 : -1
+        const R = 14.0
+        const arcLen = R * (Math.PI * 0.5)
+        // Start fillet cleanly right at gateway (gwX, gwZ): entry at gwX - inX*R, exit at gwZ + u2z*R.
+        const sLocal = rem - R
+        if (sLocal <= 0) {
+          lx = gwX + inX * rem
+          lz = gwZ
+        } else if (sLocal < arcLen) {
+          const th = sLocal / R
+          const cx = gwX
+          const cz = gwZ + u2z * R
+          lx = cx + inX * R * sin(th)
+          lz = cz - u2z * R * cos(th)
+        } else {
+          lx = gwX
+          lz = gwZ + u2z * (R + (sLocal - arcLen))
+        }
+      } else {
+        // Continuing straight west/east into the city avenue.
+        lx = gwX + inX * rem
+        lz = gwZ
+      }
+      const wx = clamp(lx, -city.X - 6, city.X + 6) + city.f(clamp(lz, -city.Z - 6, city.Z + 6))
+      sampX[k] = wx
+      sampZ[k] = clamp(lz, -city.Z - 6, city.Z + 6) + city.g(wx)
+    }
+  }
+}
+
+// Analyze sampled world trajectory: extract exact world-space curvature, tire+steering+braking speed envelope,
+// corner distance, pure-pursuit aim point, and cross-track error.
+function analyzeTrajectory(sim, cop, baseSpeedCap, chasing, walls, obs, inTunnel) {
+  const speed = max(0, cop.speed || 0)
+  const fx = sin(cop.yaw),
+    fz = -cos(cop.yaw)
+  const rx = cos(cop.yaw),
+    rz = sin(cop.yaw)
+
+  // Compute segment headings along the sampled world path.
+  for (let k = 0; k < SAMPLE_COUNT - 1; k++) {
+    const dx = sampX[k + 1] - sampX[k]
+    const dz = sampZ[k + 1] - sampZ[k]
+    sampYaw[k] = hypot(dx, dz) > 0.05 ? atan2(dx, -dz) : k > 0 ? sampYaw[k - 1] : cop.yaw
+  }
+  sampYaw[SAMPLE_COUNT - 1] = sampYaw[SAMPLE_COUNT - 2]
+
+  const wet = inTunnel ? 0 : clamp(sim.climate?.wet || 0, 0, 1)
+  const gradeSlipScale = 1 - min(0.12, abs(cop.grade || 0) * 1.1)
+  const aLat = (chasing ? 8.1 : 6.4) * (1 - 0.145 * wet) * gradeSlipScale
+  // Downhill grade (cop.grade < 0) reduces net braking deceleration; uphill increases it.
+  const gradeTerm = 9.81 * clamp(cop.grade || 0, -0.22, 0.12)
+  const aBrake = max(4.2, (chasing ? 7.5 : 5.4) * (1 - 0.145 * wet) + gradeTerm)
+
+  let speedEnv = baseSpeedCap
+  let turnNear = 0,
+    turnFar = 0
+  let maxNearAbsK = 0,
+    maxFarAbsK = 0
+  let distToCorner = 90
+  let peakCornerK = 0.018
+
+  for (let k = 1; k < SAMPLE_COUNT - 1; k++) {
+    const d = k * SAMPLE_DS
+    const k1 = wrapAngle(sampYaw[k] - sampYaw[k - 1]) / SAMPLE_DS
+    const kPrev = k > 1 ? sampYaw[k - 2] : sampYaw[0]
+    const kNext = sampYaw[min(SAMPLE_COUNT - 2, k + 1)]
+    const span = (min(SAMPLE_COUNT - 2, k + 1) - (k > 1 ? k - 2 : 0)) * SAMPLE_DS
+    const k2 = span > 1 ? wrapAngle(kNext - kPrev) / span : k1
+    const kSigned = abs(k1) >= abs(k2) ? k1 : k2
+    const kAbs = max(abs(k1), abs(k2))
+
+    if (d <= 23.0) {
+      if (kAbs > maxNearAbsK) {
+        maxNearAbsK = kAbs
+        turnNear = clamp(kSigned * 18, -1.6, 1.6)
+      }
+    } else if (d <= 75.0) {
+      if (kAbs > maxFarAbsK) {
+        maxFarAbsK = kAbs
+        turnFar = clamp(kSigned * 18, -1.6, 1.6)
+      }
+    }
+
+    if (kAbs > peakCornerK && d < 90) {
+      peakCornerK = kAbs
+      distToCorner = d
+    }
+
+    // Tire-limited corner speed AND steering-rack lock-limited speed!
+    const alphaReq = atan((kAbs * POLICE_WHEELBASE) / 0.78)
+    const vSteerSq = alphaReq > 0.54 ? 28 : 120 * max(0, 0.56 / max(alphaReq, 0.01) - 1)
+    const vTireSq = aLat / (kAbs + 0.0004)
+    const vCornerSq = max(28, min(vTireSq, vSteerSq))
+    const brakeDist = max(0, d - 5.5)
+    const vEnv = sqrt(vCornerSq + 2 * aBrake * brakeDist)
+    if (vEnv < speedEnv) speedEnv = vEnv
+  }
+
+  // Also check initial heading mismatch against path tangent (if car enters off-angle).
+  const pathStartErr = abs(wrapAngle(sampYaw[0] - cop.yaw))
+  if (pathStartErr > 0.45) {
+    speedEnv = min(speedEnv, max(7.5, 16 - pathStartErr * 6))
+  }
+
+  // Forward wall raycast safety braking envelope across full 45 m sensor range
+  // (prevents slamming T-junctions, dead-end outer walls, or missed corners at high speed in rain)
+  // without ever stalling dead when a diagonal exit corridor is open!
+  const bestFwd = max(walls.frontClear, walls.frontLeftClear, walls.frontRightClear)
+  if (walls.frontClear < 44.5) {
+    const wallBrakeDist = max(0, walls.frontClear - 5.0)
+    const vWall =
+      walls.frontClear < 3.0 && bestFwd < 5.4
+        ? 0
+        : sqrt(max(21, 2 * aBrake * wallBrakeDist))
+    if (walls.frontClear < 22 || vWall < speed + 3) {
+      speedEnv = min(speedEnv, vWall)
+    }
+  }
+  if (walls.frontLeftClear < 8.0 && walls.frontRightClear < 8.0) {
+    const minDiag = min(walls.frontLeftClear, walls.frontRightClear)
+    speedEnv = min(
+      speedEnv,
+      minDiag < 2.4 && walls.frontClear < 4.0 ? 0 : max(5.0, sqrt(max(0, 2 * aBrake * max(0, minDiag - 2.3)))),
+    )
+  }
+
+  // Choose adaptive pure-pursuit lookahead: shorter inside tight turns to eliminate chord-cutting across building corners!
+  const nearRadius = maxNearAbsK > 0.01 ? 1 / maxNearAbsK : 100
+  const maxLookForCorner = clamp(nearRadius * 0.78, 7.2, 22)
+  const lookDist = clamp(6.8 + speed * 0.30, 6.8, maxLookForCorner)
+  const fIdx = clamp(lookDist / SAMPLE_DS, 0, SAMPLE_COUNT - 1.001)
+  const i0 = floor(fIdx),
+    t = fIdx - i0
+  let goalX = sampX[i0] + (sampX[i0 + 1] - sampX[i0]) * t
+  let goalZ = sampZ[i0] + (sampZ[i0 + 1] - sampZ[i0]) * t
+
+  // Mid-range lookahead (~26 m) for farHeadingErr feature.
+  const farIdx = min(SAMPLE_COUNT - 1, round(26 / SAMPLE_DS))
+  const farYaw = atan2(sampX[farIdx] - cop.x, cop.z - sampZ[farIdx])
+  const farHeadingErr = wrapAngle(farYaw - cop.yaw)
+
+  // Signed cross-track error: positive means desired path centerline is to the car's RIGHT (+steer).
+  const crossErr = clamp((sampX[0] - cop.x) * rx + (sampZ[0] - cop.z) * rz, -14, 14)
+
+  // Wall-aware traffic avoidance & IDM-style safe yielding!
+  if (!sim.race && obs.obsDist < 28 && abs(obs.obsLat) < 2.6) {
+    if (!chasing) {
+      // Calm patrol: yield smoothly in-lane behind player/traffic/other cruisers.
+      if (obs.inLaneGap < 26) {
+        const desiredGap = 6.5 + max(0, speed) * 0.45
+        const vFollow =
+          obs.inLaneGap < 4.5 ? 0 : max(0, obs.inLaneLeadSpeed + (obs.inLaneGap - desiredGap) * 0.72)
+        speedEnv = min(speedEnv, vFollow)
+      }
+      // Only gently edge around completely stopped obstacle if huge clearance exists.
+      if (obs.inLaneGap < 14 && obs.inLaneLeadSpeed < 1.5 && abs(turnNear) < 0.25) {
+        const canL = walls.leftClear > 4.8 && walls.frontLeftClear > 14 && !obs.leftBlocked
+        const canR = walls.rightClear > 4.8 && walls.frontRightClear > 14 && !obs.rightBlocked
+        if (canL && (!canR || obs.obsLat >= 0)) {
+          goalX -= rx * 2.2
+          goalZ -= rz * 2.2
+        } else if (canR) {
+          goalX += rx * 2.2
+          goalZ += rz * 2.2
+        }
+      }
+    } else {
+      // Active pursuit: dodge laterally ONLY into verified wall-clear & car-clear space, else brake cleanly!
+      const canL = walls.leftClear > 4.2 && walls.frontLeftClear > 13 && !obs.leftBlocked
+      const canR = walls.rightClear > 4.2 && walls.frontRightClear > 13 && !obs.rightBlocked
+      let dodge = 0
+      if (obs.obsLat >= 0) {
+        if (canL) dodge = -min(2.2, max(0.6, walls.leftClear - 3.0))
+        else if (canR) dodge = min(2.2, max(0.6, walls.rightClear - 3.0))
+      } else {
+        if (canR) dodge = min(2.2, max(0.6, walls.rightClear - 3.0))
+        else if (canL) dodge = -min(2.2, max(0.6, walls.leftClear - 3.0))
+      }
+      if (dodge !== 0 && obs.obsDist < 22) {
+        const urgency = clamp((22 - obs.obsDist) / 14, 0.35, 1)
+        goalX += rx * dodge * urgency
+        goalZ += rz * dodge * urgency
+        // Trim speed slightly during tight traffic weave so car doesn't wash wide into a wall.
+        if (obs.obsDist < 12) speedEnv = min(speedEnv, max(10, speedEnv * 0.82))
+      } else if (obs.inLaneGap < 20) {
+        // Boxed in (walls or traffic on both sides): brake smoothly behind the blocking vehicle.
+        const vFollow = max(1.5, obs.inLaneLeadSpeed + (obs.inLaneGap - 5.5) * 0.85)
+        speedEnv = min(speedEnv, vFollow)
+      }
+    }
+  }
+
+  const aimYaw = atan2(goalX - cop.x, cop.z - goalZ)
+  const headingErr = wrapAngle(aimYaw - cop.yaw)
+
+  return {
+    goalX,
+    goalZ,
+    headingErr,
+    farHeadingErr,
+    crossErr,
+    turnNear,
+    turnFar,
+    distToCorner,
+    leftClear: walls.leftClear,
+    rightClear: walls.rightClear,
+    frontClear: walls.frontClear,
+    frontLeftClear: walls.frontLeftClear,
+    frontRightClear: walls.frontRightClear,
+    obsDist: obs.obsDist,
+    obsLat: obs.obsLat,
+    obsClosing: obs.obsClosing,
+    wet,
+    speedCap: max(0, speedEnv),
+    trafficPenalty: obs.trafficPenalty,
+  }
+}
+
+// Choose best upcoming street end intersection along current grid street, penalizing high-speed mid-block U-turns.
+function pickStartGridNode(city, cop, cLocX, cLocZ, goalIx, goalIz) {
+  const cIx = clamp(round(cLocX / city.sx), -3, 3)
+  const cIz = clamp(round(cLocZ / city.sz), -3, 3)
+  const dxCol = abs(cLocX - cIx * city.sx)
+  const dzRow = abs(cLocZ - cIz * city.sz)
+  const onVert = dxCol <= dzRow
+
+  // Local heading vector (handles Tokyo/Miami f(z)/g(x) bends).
+  const fx = sin(cop.yaw),
+    fz = -cos(cop.yaw)
+  const w1 = city.local(cop.x + fx * 0.5, cop.z + fz * 0.5)
+  const lFx = w1.x - cLocX,
+    lFz = w1.z - cLocZ
+  // Consistently prefer driving forward to the upcoming intersection over mid-block 180 U-turns
+  // (avoids speed-dependent hysteresis flips and 3-point-turn pileups in narrow 18.4 m city streets).
+  const uTurnPenalty = 380
+
+  let startIx = cIx,
+    startIz = cIz
+  if (onVert && dzRow > 14) {
+    const zLow = clamp(floor(cLocZ / city.sz), -3, 3)
+    const zHigh = clamp(ceil(cLocZ / city.sz), -3, 3)
+    if (zLow !== zHigh) {
+      const canGoLow = cLocZ > -city.Z + 14
+      const canGoHigh = cLocZ < city.Z - 14
+      const dLow =
+        abs(cLocZ - zLow * city.sz) +
+        abs(goalIx - cIx) * city.sx +
+        abs(goalIz - zLow) * city.sz +
+        (lFz > 0.08 && canGoHigh ? uTurnPenalty : 0)
+      const dHigh =
+        abs(cLocZ - zHigh * city.sz) +
+        abs(goalIx - cIx) * city.sx +
+        abs(goalIz - zHigh) * city.sz +
+        (lFz < -0.08 && canGoLow ? uTurnPenalty : 0)
+      startIz = dLow <= dHigh ? zLow : zHigh
+    }
+  } else if (!onVert && dxCol > 14) {
+    const xLow = clamp(floor(cLocX / city.sx), -3, 3)
+    const xHigh = clamp(ceil(cLocX / city.sx), -3, 3)
+    if (xLow !== xHigh) {
+      const canGoLow = cLocX > -city.X + 14
+      const canGoHigh = cLocX < city.X - 14
+      const dLow =
+        abs(cLocX - xLow * city.sx) +
+        abs(goalIx - xLow) * city.sx +
+        abs(goalIz - cIz) * city.sz +
+        (lFx > 0.08 && canGoHigh ? uTurnPenalty : 0)
+      const dHigh =
+        abs(cLocX - xHigh * city.sx) +
+        abs(goalIx - xHigh) * city.sx +
+        abs(goalIz - cIz) * city.sz +
+        (lFx < -0.08 && canGoLow ? uTurnPenalty : 0)
+      startIx = dLow <= dHigh ? xLow : xHigh
+    }
+  }
+  return { startIx, startIz, cIx, cIz, onVert, lFx, lFz }
 }
 
 // High-level road-aware pursuit planner with multi-unit surround tactics (Free Roam city, bypass & mountain).
@@ -146,401 +837,690 @@ export function computePursuitPlan(sim, cop, roleIdx = 0) {
   const invD = 1 / max(1, distToPlayer)
   const closingSpeed = ((cVx - pVx) * dxP + (cVz - pVz) * dzP) * invD
 
-  // Compute tactical surround aim offset relative to player when closing within 65 m.
+  probeWallRays(wallScratch, sim, cop)
+  probeObstacles(obsScratch, sim, cop, false)
+
+  if (sim.race) {
+    const road = sim.road
+    const cRef = road.nearest(cop.x, cop.z)
+    for (let k = 0; k < SAMPLE_COUNT; k++) {
+      const pt = road.at(cRef.s + k * SAMPLE_DS, 0)
+      sampX[k] = pt.x
+      sampZ[k] = pt.z
+    }
+    const res = analyzeTrajectory(sim, cop, 52, true, wallScratch, obsScratch, false)
+    res.distToPlayer = distToPlayer
+    res.closingSpeed = closingSpeed
+    return res
+  }
+
+  // Road-projected surround offsets (strictly projected along roads/splines, never into walls!).
   let roleFwd = 0,
     roleLat = 0,
     roleSpeedBoost = 0
   if (distToPlayer < 65) {
     if (roleIdx === 1) {
-      // Front blocker: race ahead of player and cut across to brake-check / box front.
       roleFwd = 13 + clamp(abs(p.speed) * 0.35, 0, 12)
-      roleSpeedBoost = 8
+      roleSpeedBoost = 7
     } else if (roleIdx === 2) {
-      // Left flank pin: pull right alongside player's left door.
       roleFwd = 1.5
       roleLat = -2.45
       roleSpeedBoost = 5
     } else if (roleIdx === 3) {
-      // Right flank pin: pull right alongside player's right door.
       roleFwd = 1.5
       roleLat = 2.45
       roleSpeedBoost = 5
     } else if (roleIdx === 4) {
-      // Interceptor: aim well ahead along player velocity to cut off next turn.
-      roleFwd = 22 + clamp(abs(p.speed) * 0.5, 0, 18)
-      roleSpeedBoost = 9
+      roleFwd = 22 + clamp(abs(p.speed) * 0.45, 0, 18)
+      roleSpeedBoost = 8
     }
   }
-  const targetPlayerX = p.x + pFx * roleFwd + pRx * roleLat
-  const targetPlayerZ = p.z + pFz * roleFwd + pRz * roleLat
 
-  let goalX = targetPlayerX,
-    goalZ = targetPlayerZ,
-    crossErr = 0,
-    turnNear = 0,
-    turnFar = 0,
-    speedCap = 46
+  const city = sim.city
+  const cOut = city.outside(cop.x, cop.z),
+    pOut = city.outside(p.x, p.z)
+  const cByp = city.bypass(cop.x, cop.z),
+    pByp = city.bypass(p.x, p.z)
+  let inTunnel = false
+  let baseSpeedCap = 46
 
-  if (sim.race) {
-    // Circuits do not run police chases; fallback safe stub if ever queried by tests.
-    const road = sim.road
-    const cRef = road.nearest(cop.x, cop.z)
-    const pt = road.at(cRef.s + 18, 0)
-    goalX = pt.x
-    goalZ = pt.z
-  } else {
-    const city = sim.city
-    const cOut = city.outside(cop.x, cop.z),
-      pOut = city.outside(p.x, p.z)
-    const cByp = city.bypass(cop.x, cop.z),
-      pByp = city.bypass(p.x, p.z)
-
-    const followSpline = (spline, cS, targetS, targetOff) => {
-      const ds = targetS - cS
-      const dir = ds >= 0 ? 1 : -1
-      const look = clamp(12 + cop.speed * 0.42, 12, max(14, abs(ds) + 8))
-      const sGoal = clamp(cS + dir * look, 2, spline.length - 2)
-      const pt = spline.at(sGoal, clamp(targetOff, -6.4, 6.4))
-      const y0 = spline.at(clamp(cS, 2, spline.length - 2)).yaw
-      const y1 = spline.at(clamp(cS + dir * 20, 2, spline.length - 2)).yaw
-      const y2 = spline.at(clamp(cS + dir * 55, 2, spline.length - 2)).yaw
-      goalX = pt.x
-      goalZ = pt.z
-      turnNear = clamp((wrapAngle(y1 - y0) / 20) * 18, -1.6, 1.6) * dir
-      turnFar = clamp((wrapAngle(y2 - y1) / 35) * 18, -1.6, 1.6) * dir
-      const cProj = spline.nearest(cop.x, cop.z)
-      crossErr = (clamp(targetOff, -6.4, 6.4) - cProj.offset) * dir
-    }
-
-    if (cOut && pOut) {
-      const cRef = city.region.nearest(cop.x, cop.z)
+  if (cOut) {
+    const cRef = city.region.nearest(cop.x, cop.z)
+    inTunnel = !!city.region.tunnel(cRef.s)
+    if (pOut) {
       const pRef = city.region.nearest(p.x, p.z)
-      const sAim = clamp(pRef.s + roleFwd * (cos(pRef.yaw - p.yaw) >= 0 ? 1 : -1), 4, city.region.length - 4)
-      followSpline(city.region, cRef.s, sAim, abs(pRef.s - cRef.s) < 48 ? pRef.offset + roleLat : 0)
-      speedCap = 54 + roleSpeedBoost * 0.4
-    } else if (cByp && pByp) {
-      const cRef = city.nearest(cop.x, cop.z)
-      const pRef = city.nearest(p.x, p.z)
-      const sAim = clamp(pRef.s + roleFwd * (cos(pRef.yaw - p.yaw) >= 0 ? 1 : -1), 4, city.length - 4)
-      followSpline(city, cRef.s, sAim, abs(pRef.s - cRef.s) < 48 ? pRef.offset + roleLat : 0)
-      speedCap = 52 + roleSpeedBoost * 0.4
-    } else if (cOut && !pOut) {
-      const cRef = city.region.nearest(cop.x, cop.z)
+      const pAlign = cos(pRef.yaw - p.yaw) >= 0 ? 1 : -1
+      const sAim = clamp(pRef.s + roleFwd * pAlign, 4, city.region.length - 4)
+      const dir = sAim >= cRef.s ? 1 : -1
+      const latSign = dir * pAlign
+      const tgtOff = abs(pRef.s - cRef.s) < 55 ? clamp(pRef.offset + roleLat * latSign, -5.8, 5.8) : 0
+      sampleSplinePath(city, city.region, cRef.s, dir, cRef.offset, tgtOff, -3, 0, true)
+      baseSpeedCap = 50 + roleSpeedBoost * 0.4
+    } else {
+      // Exit mountain pass via closest gateway toward player, smoothly continuing onto city grid!
       const a0 = city.region.at(0),
         a1 = city.region.at(city.region.length)
-      const exitS = hypot(a0.x - p.x, a0.z - p.z) <= hypot(a1.x - p.x, a1.z - p.z) ? 0 : city.region.length
-      followSpline(city.region, cRef.s, exitS, 0)
-      speedCap = 48
-    } else if (cByp && !pByp) {
-      const cRef = city.nearest(cop.x, cop.z)
+      const exitNorth = hypot(a0.x - p.x, a0.z - p.z) <= hypot(a1.x - p.x, a1.z - p.z)
+      const dir = exitNorth ? -1 : 1
+      let gIx = 0,
+        gIz = 0
+      if (pByp) {
+        const pRef = city.nearest(p.x, p.z)
+        gIx = 3
+        gIz = pRef.s < city.length * 0.5 ? -1 : 1
+      } else {
+        const pLoc = city.local(p.x, p.z)
+        gIx = clamp(round(pLoc.x / city.sx), -3, 3)
+        gIz = clamp(round(pLoc.z / city.sz), -3, 3)
+      }
+      sampleSplinePath(city, city.region, cRef.s, dir, cRef.offset, 0, gIx, gIz, true)
+      baseSpeedCap = 46
+    }
+  } else if (cByp) {
+    const cRef = city.nearest(cop.x, cop.z)
+    if (pByp) {
+      const pRef = city.nearest(p.x, p.z)
+      const pAlign = cos(pRef.yaw - p.yaw) >= 0 ? 1 : -1
+      const sAim = clamp(pRef.s + roleFwd * pAlign, 4, city.length - 4)
+      const dir = sAim >= cRef.s ? 1 : -1
+      const latSign = dir * pAlign
+      const tgtOff = abs(pRef.s - cRef.s) < 55 ? clamp(pRef.offset + roleLat * latSign, -5.8, 5.8) : 0
+      sampleSplinePath(city, city, cRef.s, dir, cRef.offset, tgtOff, 3, 0, false)
+      baseSpeedCap = 48 + roleSpeedBoost * 0.4
+    } else {
       const a0 = city.at(0),
         a1 = city.at(city.length)
-      const exitS = hypot(a0.x - p.x, a0.z - p.z) <= hypot(a1.x - p.x, a1.z - p.z) ? 0 : city.length
-      followSpline(city, cRef.s, exitS, 0)
-      speedCap = 48
-    } else {
-      // Cop is inside the 7x7 city street grid.
-      const cLoc = city.local(cop.x, cop.z)
-      let pLoc = city.local(targetPlayerX, targetPlayerZ)
+      const exitNorth = hypot(a0.x - p.x, a0.z - p.z) <= hypot(a1.x - p.x, a1.z - p.z)
+      const dir = exitNorth ? -1 : 1
+      let gIx = 0,
+        gIz = 0
       if (pOut) {
         const pRef = city.region.nearest(p.x, p.z)
-        pLoc = { x: -city.X, z: pRef.s < city.region.length * 0.5 ? -city.sz : city.sz }
-      } else if (pByp) {
-        const pRef = city.nearest(p.x, p.z)
-        pLoc = { x: city.X, z: pRef.s < city.length * 0.5 ? -city.sz : city.sz }
-      }
-      pLoc.x = clamp(pLoc.x, -city.X + 2, city.X - 2)
-      pLoc.z = clamp(pLoc.z, -city.Z + 2, city.Z - 2)
-
-      const cIx = clamp(round(cLoc.x / city.sx), -3, 3)
-      const cIz = clamp(round(cLoc.z / city.sz), -3, 3)
-      const pIx = clamp(round(pLoc.x / city.sx), -3, 3)
-      const pIz = clamp(round(pLoc.z / city.sz), -3, 3)
-      const dxCol = abs(cLoc.x - cIx * city.sx)
-      const dzRow = abs(cLoc.z - cIz * city.sz)
-      const sameCol = abs(cLoc.x - cIx * city.sx) < 9.2 && abs(pLoc.x - cIx * city.sx) < 9.2 && !pOut && !pByp
-      const sameRow = abs(cLoc.z - cIz * city.sz) < 9.2 && abs(pLoc.z - cIz * city.sz) < 9.2 && !pOut && !pByp
-
-      if (sameCol || sameRow) {
-        const leadT = clamp(distToPlayer / max(18, cop.speed + 12), 0.1, 0.7)
-        const predW = { x: targetPlayerX + pVx * leadT, z: targetPlayerZ + pVz * leadT }
-        const predLoc = city.local(predW.x, predW.z)
-        const look = clamp(10 + cop.speed * 0.34, 10, max(10, distToPlayer + abs(roleFwd)))
-        let tgtX = predLoc.x,
-          tgtZ = predLoc.z
-        if (sameCol) {
-          const dz = predLoc.z - cLoc.z
-          const stepZ = Math.sign(dz || -1) * min(abs(dz), look)
-          const off = distToPlayer < 24 ? clamp(predLoc.x - cIx * city.sx, -5.2, 5.2) : 0
-          tgtX = cIx * city.sx + off
-          tgtZ = cLoc.z + stepZ
-          crossErr = (tgtX - cLoc.x) * (dz < 0 ? 1 : -1)
-        } else {
-          const dx = predLoc.x - cLoc.x
-          const stepX = Math.sign(dx || 1) * min(abs(dx), look)
-          const off = distToPlayer < 24 ? clamp(predLoc.z - cIz * city.sz, -5.2, 5.2) : 0
-          tgtX = cLoc.x + stepX
-          tgtZ = cIz * city.sz + off
-          crossErr = (tgtZ - cLoc.z) * (dx > 0 ? 1 : -1)
-        }
-        const wp = city.world(tgtX, tgtZ)
-        goalX = wp.x
-        goalZ = wp.z
-        const dirSign = sameCol ? Math.sign(predLoc.z - cLoc.z || -1) : Math.sign(predLoc.x - cLoc.x || 1)
-        const p0 = city.world(sameCol ? cIx * city.sx : cLoc.x, sameRow ? cIz * city.sz : cLoc.z)
-        const p1 = city.world(
-          sameCol ? cIx * city.sx : cLoc.x + dirSign * 18,
-          sameRow ? cIz * city.sz : cLoc.z + dirSign * 18,
-        )
-        const p2 = city.world(
-          sameCol ? cIx * city.sx : cLoc.x + dirSign * 42,
-          sameRow ? cIz * city.sz : cLoc.z + dirSign * 42,
-        )
-        const y1 = atan2(p1.x - p0.x, p0.z - p1.z)
-        const y2 = atan2(p2.x - p1.x, p1.z - p2.z)
-        turnNear = clamp((wrapAngle(y1 - cop.yaw) / 18) * 18, -1.5, 1.5)
-        turnFar = clamp((wrapAngle(y2 - y1) / 24) * 18, -1.5, 1.5)
+        gIx = -3
+        gIz = pRef.s < city.region.length * 0.5 ? -1 : 1
       } else {
-        const onVertical = dxCol <= dzRow
-        let startIx = cIx,
-          startIz = cIz
-        if (onVertical && dzRow > 14) {
-          const zLow = clamp(Math.floor(cLoc.z / city.sz), -3, 3)
-          const zHigh = clamp(Math.ceil(cLoc.z / city.sz), -3, 3)
-          const dLow = abs(pLoc.z - zLow * city.sz) + abs(cLoc.z - zLow * city.sz)
-          const dHigh = abs(pLoc.z - zHigh * city.sz) + abs(cLoc.z - zHigh * city.sz)
-          startIz = dLow <= dHigh ? zLow : zHigh
-        } else if (!onVertical && dxCol > 14) {
-          const xLow = clamp(Math.floor(cLoc.x / city.sx), -3, 3)
-          const xHigh = clamp(Math.ceil(cLoc.x / city.sx), -3, 3)
-          const dLow = abs(pLoc.x - xLow * city.sx) + abs(cLoc.x - xLow * city.sx)
-          const dHigh = abs(pLoc.x - xHigh * city.sx) + abs(cLoc.x - xHigh * city.sx)
-          startIx = dLow <= dHigh ? xLow : xHigh
+        const pLoc = city.local(p.x, p.z)
+        gIx = clamp(round(pLoc.x / city.sx), -3, 3)
+        gIz = clamp(round(pLoc.z / city.sz), -3, 3)
+      }
+      sampleSplinePath(city, city, cRef.s, dir, cRef.offset, 0, gIx, gIz, false)
+      baseSpeedCap = 46
+    }
+  } else {
+    // Cop is inside the 7x7 city street grid!
+    const cLoc = city.local(cop.x, cop.z)
+    let exitSpline = null,
+      exitStartS = 0,
+      exitDir = 1
+    let gIx = 0,
+      gIz = 0,
+      pLocX = 0,
+      pLocZ = 0
+
+    if (pOut) {
+      const pRef = city.region.nearest(p.x, p.z)
+      const northGw = pRef.s < city.region.length * 0.5
+      gIx = -3
+      gIz = northGw ? -1 : 1
+      pLocX = -city.X
+      pLocZ = gIz * city.sz
+      exitSpline = city.region
+      exitStartS = northGw ? 0 : city.region.length
+      exitDir = northGw ? 1 : -1
+    } else if (pByp) {
+      const pRef = city.nearest(p.x, p.z)
+      const northGw = pRef.s < city.length * 0.5
+      gIx = 3
+      gIz = northGw ? -1 : 1
+      pLocX = city.X
+      pLocZ = gIz * city.sz
+      exitSpline = city
+      exitStartS = northGw ? 0 : city.length
+      exitDir = northGw ? 1 : -1
+    } else {
+      const pLoc = city.local(p.x, p.z)
+      pLocX = clamp(pLoc.x, -city.X + 2, city.X - 2)
+      pLocZ = clamp(pLoc.z, -city.Z + 2, city.Z - 2)
+      gIx = clamp(round(pLocX / city.sx), -3, 3)
+      gIz = clamp(round(pLocZ / city.sz), -3, 3)
+    }
+
+    const cIx = clamp(round(cLoc.x / city.sx), -3, 3)
+    const cIz = clamp(round(cLoc.z / city.sz), -3, 3)
+    let sameCol =
+      !pOut && !pByp && abs(cLoc.x - cIx * city.sx) < 9.0 && abs(pLocX - cIx * city.sx) < 9.0
+    let sameRow =
+      !pOut && !pByp && abs(cLoc.z - cIz * city.sz) < 9.0 && abs(pLocZ - cIz * city.sz) < 9.0
+
+    // Check cop's current local heading so fast cops never flip 180 mid-block on same street,
+    // and front blockers ahead of a moving player keep rolling forward to box them instead of U-turning!
+    const cW1 = city.local(cop.x + fx * 0.5, cop.z + fz * 0.5)
+    const cLFx = cW1.x - cLoc.x,
+      cLFz = cW1.z - cLoc.z
+    let blockSlowCap = 99
+
+    // Check if cop is heading straight out a gateway onto bypass/mountain!
+    const nearGateway =
+      exitSpline && abs(cLoc.x - gIx * city.sx) < 14 && abs(cLoc.z - gIz * city.sz) < 12
+
+    if (!nearGateway && (sameCol || sameRow)) {
+      const pW1 = city.local(p.x + pFx * 0.5, p.z + pFz * 0.5)
+      const pLFx = pW1.x - pLocX,
+        pLFz = pW1.z - pLocZ
+      if (sameCol) {
+        const pDirZ = pLFz >= 0 ? 1 : -1
+        const cDirZ = cLFz >= 0 ? 1 : -1
+        const aimZ = clamp(pLocZ + pDirZ * roleFwd, -city.Z + 4, city.Z - 4)
+        let travelDirZ = aimZ >= cLoc.z ? 1 : -1
+        const aheadOfPlayer = (cLoc.z - pLocZ) * pDirZ
+        if (aheadOfPlayer > -2 && aheadOfPlayer < 42 && cDirZ === pDirZ && abs(p.speed) > 4) {
+          // Cop is ahead of a moving player in the same direction: keep driving forward and brake-check to box!
+          travelDirZ = pDirZ
+          blockSlowCap = max(4, abs(p.speed) * (aheadOfPlayer > 14 ? 0.52 : 0.72))
+        } else if (
+          travelDirZ !== cDirZ &&
+          cop.speed > 5.0 &&
+          abs(cLoc.z - cIz * city.sz) > 14 &&
+          abs(cLoc.z) < city.Z - 20 &&
+          !(distToPlayer < 24 && abs(p.speed) < 3)
+        ) {
+          // Moving opposite to player mid-block: route smoothly around the next intersection instead of narrow 3-point U-turn!
+          sameCol = false
         }
-        const hop = nextCityIntersection(startIx, startIz, pIx, pIz, city.sx, city.sz)
-        let wpIx = startIx,
-          wpIz = startIz
-        const dStart = hypot(cLoc.x - startIx * city.sx, cLoc.z - startIz * city.sz)
-        if (dStart < 20) {
-          wpIx = hop.ix
-          wpIz = hop.iz
+        if (sameCol) {
+          const pOffFromCenter = pLocX - cIx * city.sx
+          const tgtCenterX =
+            cIx * city.sx +
+            (distToPlayer < 48 ? clamp(pOffFromCenter + roleLat * (pDirZ < 0 ? 1 : -1), -5.8, 5.8) : 0)
+          const latFromCol = (tgtCenterX - cIx * city.sx) * -travelDirZ
+          const endZ = travelDirZ > 0 ? city.Z : -city.Z
+          const turnInX = cIx > 0 ? -1 : cIx < 0 ? 1 : pLocX >= cIx * city.sx ? 1 : -1
+          sampleCityCornerChain(
+            city,
+            cLoc.x,
+            cLoc.z,
+            cIx * city.sx,
+            cLoc.z - travelDirZ * 20,
+            cIx * city.sx,
+            endZ,
+            cIx * city.sx + turnInX * city.sx,
+            endZ,
+            0,
+            0,
+            true,
+            false,
+            clamp(latFromCol, -5.8, 5.8),
+            0,
+            null,
+            0,
+            1,
+          )
         }
-        const tx = wpIx * city.sx,
-          tz = wpIz * city.sz
-        const segDx = tx - cLoc.x,
-          segDz = tz - cLoc.z
-        const segLen = hypot(segDx, segDz)
-        const look = clamp(10 + cop.speed * 0.3, 10, max(10, segLen))
-        let lx = cLoc.x + (segDx / max(1, segLen)) * look
-        let lz = cLoc.z + (segDz / max(1, segLen)) * look
-        if (abs(segDx) < 12) lx = wpIx * city.sx
-        else if (abs(segDz) < 12) lz = wpIz * city.sz
-        const nextIx = dStart < 20 ? hop.nextIx : hop.ix
-        const nextIz = dStart < 20 ? hop.nextIz : hop.iz
-        if (segLen < 52 && (nextIx !== wpIx || nextIz !== wpIz)) {
-          const nxtX = nextIx * city.sx,
-            nxtZ = nextIz * city.sz
-          const ndx = nxtX - tx,
-            ndz = nxtZ - tz
-          const nlen = hypot(ndx, ndz)
-          if (nlen > 1) {
-            const a1 = atan2(segDx, -segDz)
-            const a2 = atan2(ndx, -ndz)
-            const cornerAngle = wrapAngle(a2 - a1)
-            turnFar = cornerAngle * clamp((52 - segLen) / 36, 0.3, 1)
-            if (segLen < 11) {
-              const turnIn = clamp((11 - segLen) / 11, 0, 1)
-              lx = tx + (ndx / nlen) * (turnIn * 14)
-              lz = tz + (ndz / nlen) * (turnIn * 14)
-              turnNear = cornerAngle
-            } else if (segLen < 24) {
-              turnNear = cornerAngle * clamp((24 - segLen) / 16, 0.25, 0.9)
-            }
+      } else {
+        const pDirX = pLFx >= 0 ? 1 : -1
+        const cDirX = cLFx >= 0 ? 1 : -1
+        const aimX = clamp(pLocX + pDirX * roleFwd, -city.X + 4, city.X - 4)
+        let travelDirX = aimX >= cLoc.x ? 1 : -1
+        const aheadOfPlayer = (cLoc.x - pLocX) * pDirX
+        if (aheadOfPlayer > -2 && aheadOfPlayer < 42 && cDirX === pDirX && abs(p.speed) > 4) {
+          travelDirX = pDirX
+          blockSlowCap = max(4, abs(p.speed) * (aheadOfPlayer > 14 ? 0.52 : 0.72))
+        } else if (
+          travelDirX !== cDirX &&
+          cop.speed > 5.0 &&
+          abs(cLoc.x - cIx * city.sx) > 14 &&
+          abs(cLoc.x) < city.X - 20 &&
+          !(distToPlayer < 24 && abs(p.speed) < 3)
+        ) {
+          sameRow = false
+        }
+        if (sameRow) {
+          const pOffFromCenter = pLocZ - cIz * city.sz
+          const tgtCenterZ =
+            cIz * city.sz +
+            (distToPlayer < 48 ? clamp(pOffFromCenter + roleLat * (pDirX > 0 ? 1 : -1), -5.8, 5.8) : 0)
+          const latFromRow = (tgtCenterZ - cIz * city.sz) * travelDirX
+          const endX = travelDirX > 0 ? city.X : -city.X
+          const turnInZ = cIz > 0 ? -1 : cIz < 0 ? 1 : pLocZ >= cIz * city.sz ? 1 : -1
+          sampleCityCornerChain(
+            city,
+            cLoc.x,
+            cLoc.z,
+            cLoc.x - travelDirX * 20,
+            cIz * city.sz,
+            endX,
+            cIz * city.sz,
+            endX,
+            cIz * city.sz + turnInZ * city.sz,
+            0,
+            0,
+            true,
+            false,
+            clamp(latFromRow, -5.8, 5.8),
+            0,
+            null,
+            0,
+            1,
+          )
+        }
+      }
+    }
+
+    if (nearGateway) {
+      const outDirX = exitSpline === city ? 1 : -1
+      sampleCityCornerChain(
+        city,
+        cLoc.x,
+        cLoc.z,
+        gIx * city.sx - outDirX * 60,
+        gIz * city.sz,
+        gIx * city.sx,
+        gIz * city.sz,
+        gIx * city.sx + outDirX * 140,
+        gIz * city.sz,
+        0,
+        0,
+        true,
+        false,
+        0,
+        0,
+        exitSpline,
+        exitStartS,
+        exitDir,
+      )
+    } else if (!sameCol && !sameRow) {
+      // Multi-block grid routing with exact Dijkstra + rounded 90-degree corner fillets!
+      const st = pickStartGridNode(city, cop, cLoc.x, cLoc.z, gIx, gIz)
+      const pathLen = solveGridPath(st.startIx, st.startIz, gIx, gIz, city.sx, city.sz)
+
+      // Determine current leg anchor P0 -> P1 -> P2 -> P3.
+      let p1Ix = st.startIx,
+        p1Iz = st.startIz
+      let p2Ix = pathLen > 1 ? pathNodeX[1] : p1Ix
+      let p2Iz = pathLen > 1 ? pathNodeZ[1] : p1Iz
+      let p3Ix = pathLen > 2 ? pathNodeX[2] : p2Ix
+      let p3Iz = pathLen > 2 ? pathNodeZ[2] : p2Iz
+
+      let p0x, p0z
+      const dToP1 = hypot(cLoc.x - p1Ix * city.sx, cLoc.z - p1Iz * city.sz)
+      if (dToP1 < 18 && pathLen > 1) {
+        // Inside/exiting intersection P1: check whether car has already rounded into leg P1->P2.
+        const outDx = (p2Ix - p1Ix) * city.sx,
+          outDz = (p2Iz - p1Iz) * city.sz
+        const outLen = hypot(outDx, outDz)
+        const progOut = ((cLoc.x - p1Ix * city.sx) * outDx + (cLoc.z - p1Iz * city.sz) * outDz) / max(1, outLen)
+        if (progOut > 8.5) {
+          // Already cleanly on outgoing leg P1 -> P2!
+          p0x = p1Ix * city.sx
+          p0z = p1Iz * city.sz
+          p1Ix = p2Ix
+          p1Iz = p2Iz
+          p2Ix = p3Ix
+          p2Iz = p3Iz
+          p3Ix = pathLen > 3 ? pathNodeX[3] : p2Ix
+          p3Iz = pathLen > 3 ? pathNodeZ[3] : p2Iz
+        }
+      }
+      if (p0x === undefined) {
+        // Infer incoming segment start P0 strictly along the road axis we're currently on.
+        if (st.onVert) {
+          p0x = p1Ix * city.sx
+          const dz = p1Iz * city.sz - cLoc.z
+          p0z = abs(dz) > 3 ? cLoc.z - Math.sign(dz) * 20 : p1Iz * city.sz - Math.sign(st.lFz || -1) * 40
+        } else {
+          p0z = p1Iz * city.sz
+          const dx = p1Ix * city.sx - cLoc.x
+          p0x = abs(dx) > 3 ? cLoc.x - Math.sign(dx) * 20 : p1Ix * city.sx - Math.sign(st.lFx || 1) * 40
+        }
+      }
+
+      // If final goal is a bypass/mountain gateway and P1 == goal, extend P2 straight into the gateway spline!
+      let p2x = p2Ix * city.sx,
+        p2z = p2Iz * city.sz
+      let p3x = p3Ix * city.sx,
+        p3z = p3Iz * city.sz
+      let hasP2 = p2Ix !== p1Ix || p2Iz !== p1Iz
+      let hasP3 = hasP2 && (p3Ix !== p2Ix || p3Iz !== p2Iz)
+      if (exitSpline && p1Ix === gIx && p1Iz === gIz) {
+        const outDirX = exitSpline === city ? 1 : -1
+        p2x = gIx * city.sx + outDirX * 140
+        p2z = gIz * city.sz
+        hasP2 = true
+        hasP3 = false
+      } else if (exitSpline && hasP2 && p2Ix === gIx && p2Iz === gIz && !hasP3) {
+        const outDirX = exitSpline === city ? 1 : -1
+        p3x = gIx * city.sx + outDirX * 140
+        p3z = gIz * city.sz
+        hasP3 = true
+      } else if (!exitSpline && p1Ix === gIx && p1Iz === gIz && !hasP2) {
+        // Terminal mid-block & outer-wall T-junction turn: if player is offset along perpendicular street
+        // or we are approaching an outer city boundary wall, turn P2 along the cross-street so the 90-degree
+        // corner fillet & braking envelope engage cleanly from 90+ m out!
+        const p1x = p1Ix * city.sx,
+          p1z = p1Iz * city.sz
+        const remX = pLocX - p1x,
+          remZ = pLocZ - p1z
+        const approachX = abs(p1x - p0x) >= abs(p1z - p0z)
+        if (approachX) {
+          const hitOuterX = (p1Ix === 3 && p1x > p0x) || (p1Ix === -3 && p1x < p0x)
+          if (abs(remZ) > 6 || hitOuterX) {
+            const dirZ =
+              abs(remZ) > 3 ? Math.sign(remZ) : p1Iz >= 3 ? -1 : p1Iz <= -3 ? 1 : remZ >= 0 ? 1 : -1
+            p2x = p1x
+            p2z = clamp(p1z + dirZ * max(48, abs(remZ)), -city.Z, city.Z)
+            if (abs(p2z - p1z) > 10) hasP2 = true
+          }
+        } else {
+          const hitOuterZ = (p1Iz === 3 && p1z > p0z) || (p1Iz === -3 && p1z < p0z)
+          if (abs(remX) > 6 || hitOuterZ) {
+            const dirX =
+              abs(remX) > 3 ? Math.sign(remX) : p1Ix >= 3 ? -1 : p1Ix <= -3 ? 1 : remX >= 0 ? 1 : -1
+            p2x = clamp(p1x + dirX * max(48, abs(remX)), -city.X, city.X)
+            p2z = p1z
+            if (abs(p2x - p1x) > 10) hasP2 = true
           }
         }
-        const wp = city.world(lx, lz)
-        goalX = wp.x
-        goalZ = wp.z
-        crossErr = onVertical ? cLoc.x - cIx * city.sx : cLoc.z - cIz * city.sz
-      }
-
-      // Dynamic pursuit speed cap: front/flank units sprint faster to surround & box the player in!
-      speedCap =
-        distToPlayer > 65
-          ? 38 + roleSpeedBoost * 0.5
-          : distToPlayer > 22
-            ? min(38, max(24, abs(p.speed) + 7 + roleSpeedBoost * 0.5))
-            : min(32, max(16, abs(p.speed) + 4 + roleSpeedBoost * 0.4))
-      // Front blocker brake-checks once directly ahead of the player to force a stop!
-      if (roleIdx === 1 && distToPlayer < 16) {
-        const pAhead = (cop.x - p.x) * pFx + (cop.z - p.z) * pFz
-        if (pAhead > 4 && pAhead < 14 && abs((cop.x - p.x) * pRx + (cop.z - p.z) * pRz) < 3.4) {
-          speedCap = min(speedCap, max(3, abs(p.speed) * 0.55))
+      } else if (!exitSpline && hasP2 && p2Ix === gIx && p2Iz === gIz && !hasP3) {
+        // Also anticipate terminal mid-block / outer-wall corner at P2 one block early!
+        const p1x = p1Ix * city.sx,
+          p1z = p1Iz * city.sz
+        const remX = pLocX - p2x,
+          remZ = pLocZ - p2z
+        const leg2X = abs(p2x - p1x) >= abs(p2z - p1z)
+        if (leg2X) {
+          const hitOuterX = (p2Ix === 3 && p2x > p1x) || (p2Ix === -3 && p2x < p1x)
+          if (abs(remZ) > 6 || hitOuterX) {
+            const dirZ =
+              abs(remZ) > 3 ? Math.sign(remZ) : p2Iz >= 3 ? -1 : p2Iz <= -3 ? 1 : remZ >= 0 ? 1 : -1
+            p3x = p2x
+            p3z = clamp(p2z + dirZ * max(48, abs(remZ)), -city.Z, city.Z)
+            if (abs(p3z - p2z) > 10) hasP3 = true
+          }
+        } else {
+          const hitOuterZ = (p2Iz === 3 && p2z > p1z) || (p2Iz === -3 && p2z < p1z)
+          if (abs(remX) > 6 || hitOuterZ) {
+            const dirX =
+              abs(remX) > 3 ? Math.sign(remX) : p2Ix >= 3 ? -1 : p2Ix <= -3 ? 1 : remX >= 0 ? 1 : -1
+            p3x = clamp(p2x + dirX * max(48, abs(remX)), -city.X, city.X)
+            p3z = p2z
+            if (abs(p3x - p2x) > 10) hasP3 = true
+          }
         }
       }
-      if (abs(turnFar) > 0.35) speedCap = min(speedCap, 16.5)
-      if (abs(turnNear) > 0.32) speedCap = min(speedCap, 13.5)
-    }
-  }
 
-  // Dodge civilian traffic cars ahead in lane.
-  let trafficPenalty = 0
-  if (!sim.race) {
-    const rx = cos(cop.yaw),
-      rz = sin(cop.yaw)
-    for (let i = 0; i < sim.cars.length; i++) {
-      const o = sim.cars[i]
-      if (o.hidden) continue
-      const dx = o.x - cop.x,
-        dz = o.z - cop.z
-      if (abs(dx) > 26 || abs(dz) > 26) continue
-      const ahead = dx * fx + dz * fz
-      const lat = dx * rx + dz * rz
-      if (ahead > 2 && ahead < 24 && abs(lat) < 2.6) {
-        const push = (lat >= 0 ? -1 : 1) * clamp((24 - ahead) / 8, 0.8, 3.2)
-        goalX += rx * push
-        goalZ += rz * push
-        if (ahead < 10 && abs(lat) < 1.9) trafficPenalty = max(trafficPenalty, (10 - ahead) / 10)
+      sampleCityCornerChain(
+        city,
+        cLoc.x,
+        cLoc.z,
+        p0x,
+        p0z,
+        p1Ix * city.sx,
+        p1Iz * city.sz,
+        p2x,
+        p2z,
+        p3x,
+        p3z,
+        hasP2,
+        hasP3,
+        0,
+        0,
+        exitSpline,
+        exitStartS,
+        exitDir,
+      )
+    }
+
+    // Dynamic pursuit straight-line speed cap (always further limited by cornering/braking envelope in analyzeTrajectory).
+    baseSpeedCap =
+      distToPlayer > 65
+        ? 38 + roleSpeedBoost * 0.45
+        : distToPlayer > 22
+          ? min(38, max(24, abs(p.speed) + 7 + roleSpeedBoost * 0.45))
+          : min(32, max(16, abs(p.speed) + 4 + roleSpeedBoost * 0.35))
+    baseSpeedCap = min(baseSpeedCap, blockSlowCap)
+
+    // Front blocker smoothly brake-checks once cleanly ahead of the player to box them in.
+    if (roleIdx === 1 && distToPlayer < 16) {
+      const pAhead = (cop.x - p.x) * pFx + (cop.z - p.z) * pFz
+      if (pAhead > 4 && pAhead < 14 && abs((cop.x - p.x) * pRx + (cop.z - p.z) * pRz) < 3.4) {
+        baseSpeedCap = min(baseSpeedCap, max(3, abs(p.speed) * 0.55))
       }
     }
   }
 
-  const aimYaw = atan2(goalX - cop.x, cop.z - goalZ)
-  const headingErr = wrapAngle(aimYaw - cop.yaw)
-  const { leftClear, rightClear } = probeSideWalls(sim, cop)
-
-  return {
-    goalX,
-    goalZ,
-    headingErr,
-    crossErr,
-    distToPlayer,
-    closingSpeed,
-    turnNear,
-    turnFar,
-    leftClear,
-    rightClear,
-    speedCap,
-    trafficPenalty,
-  }
+  const res = analyzeTrajectory(sim, cop, baseSpeedCap, true, wallScratch, obsScratch, inTunnel)
+  res.distToPlayer = distToPlayer
+  res.closingSpeed = closingSpeed
+  return res
 }
 
-// Calm city patrol planner: drives real physics smoothly along city block loops obeying traffic.
+// Calm city patrol planner: drives real physics smoothly along city block loops (or cleanly returns from bypass/mountain after a chase).
 export function computePatrolPlan(sim, cop) {
   const city = sim.city
-  const cLoc = city.local(cop.x, cop.z)
+  const distToPlayer = hypot(sim.p.x - cop.x, sim.p.z - cop.z)
+
+  probeWallRays(wallScratch, sim, cop)
+  probeObstacles(obsScratch, sim, cop, true)
+
+  const laneOff = (sim.track.id === 'tokyo' ? -1 : 1) * 3.6
+  const patrolSpeed = cop.patrolSpeed || 13.5
+
+  // Support explicit spline patrol loops (e.g. coastal bypass / mountain pass patrol episodes) OR return-to-city after chase!
+  if (city.outside(cop.x, cop.z)) {
+    const cRef = city.region.nearest(cop.x, cop.z)
+    const inTunnel = !!city.region.tunnel(cRef.s)
+    const dir = cop.patrolSplineDir || (cos(cRef.yaw - cop.yaw) >= 0 ? 1 : -1)
+    const splOff = dir * laneOff
+    const exitIz = dir < 0 ? -1 : 1
+    sampleSplinePath(city, city.region, cRef.s, dir, cRef.offset, splOff, -3, exitIz === -1 ? 0 : 0, true)
+    const res = analyzeTrajectory(sim, cop, max(patrolSpeed, 18), false, wallScratch, obsScratch, inTunnel)
+    res.distToPlayer = distToPlayer
+    res.closingSpeed = 0
+    return res
+  }
+  if (city.bypass(cop.x, cop.z)) {
+    const cRef = city.nearest(cop.x, cop.z)
+    const dir = cop.patrolSplineDir || (cos(cRef.yaw - cop.yaw) >= 0 ? 1 : -1)
+    const splOff = dir * laneOff
+    sampleSplinePath(city, city, cRef.s, dir, cRef.offset, splOff, 3, 0, false)
+    const res = analyzeTrajectory(sim, cop, max(patrolSpeed, 17), false, wallScratch, obsScratch, false)
+    res.distToPlayer = distToPlayer
+    res.closingSpeed = 0
+    return res
+  }
+
   const pts = cop.patrolLoop
   if (!pts || !pts.length) return computePursuitPlan(sim, cop, 0)
-  const [wpIx, wpIz] = pts[cop.patrolIdx % pts.length]
-  const tx = wpIx * city.sx,
-    tz = wpIz * city.sz
-  const segDx = tx - cLoc.x,
-    segDz = tz - cLoc.z
-  let segLen = hypot(segDx, segDz)
-  if (segLen < 14) {
-    cop.patrolIdx = (cop.patrolIdx + 1) % pts.length
-  }
-  const [curIx, curIz] = pts[cop.patrolIdx % pts.length]
-  const [nxtIx, nxtIz] = pts[(cop.patrolIdx + 1) % pts.length]
-  const ctx = curIx * city.sx,
-    ctz = curIz * city.sz
-  const cdx = ctx - cLoc.x,
-    cdz = ctz - cLoc.z
-  segLen = hypot(cdx, cdz)
-  const laneOff = (sim.track.id === 'tokyo' ? -1 : 1) * 3.8
-  const dirA = atan2(cdx, -cdz)
-  const look = clamp(10 + cop.speed * 0.28, 10, max(10, segLen))
-  let lx = cLoc.x + (cdx / max(1, segLen)) * look + cos(dirA) * laneOff * 0.3
-  let lz = cLoc.z + (cdz / max(1, segLen)) * look + sin(dirA) * laneOff * 0.3
-  if (abs(cdx) < 12) lx = curIx * city.sx + (cdz < 0 ? laneOff : -laneOff)
-  else if (abs(cdz) < 12) lz = curIz * city.sz + (cdx > 0 ? laneOff : -laneOff)
 
-  let turnNear = 0,
-    turnFar = 0
-  const ndx = nxtIx * city.sx - ctx,
-    ndz = nxtIz * city.sz - ctz
-  const nlen = hypot(ndx, ndz)
-  if (segLen < 42 && nlen > 1) {
-    const corner = wrapAngle(atan2(ndx, -ndz) - dirA)
-    turnFar = corner * clamp((42 - segLen) / 30, 0.3, 1)
-    if (segLen < 12) {
-      const blend = clamp((12 - segLen) / 12, 0, 1)
-      lx = ctx + (ndx / nlen) * (blend * 13)
-      lz = ctz + (ndz / nlen) * (blend * 13)
-      turnNear = corner
+  const cLoc = city.local(cop.x, cop.z)
+  const n = pts.length
+
+  // Sync patrol traversal direction (+1 or -1) and target vertex to the cruiser's actual heading on first tick
+  // so cruisers spawned facing opposite to loop[0] flow forward cleanly without slamming a mid-block U-turn.
+  if (!cop._patrolDir) {
+    cop._patrolDir = 1
+    const fx = sin(cop.yaw),
+      fz = -cos(cop.yaw)
+    const w1 = city.local(cop.x + fx * 0.5, cop.z + fz * 0.5)
+    const lFx = w1.x - cLoc.x,
+      lFz = w1.z - cLoc.z
+    const lMag = max(1e-4, hypot(lFx, lFz))
+    let bestScore = -1e9,
+      bestIdx = cop.patrolIdx || 0,
+      bestDir = 1
+    for (let j = 0; j < n; j++) {
+      const a = pts[j],
+        b = pts[(j + 1) % n]
+      const ax = a[0] * city.sx,
+        az = a[1] * city.sz
+      const bx = b[0] * city.sx,
+        bz = b[1] * city.sz
+      const onVert = a[0] === b[0] && abs(cLoc.x - ax) < 12 && cLoc.z >= min(az, bz) - 14 && cLoc.z <= max(az, bz) + 14
+      const onHoriz = a[1] === b[1] && abs(cLoc.z - az) < 12 && cLoc.x >= min(ax, bx) - 14 && cLoc.x <= max(ax, bx) + 14
+      if (!onVert && !onHoriz) continue
+      const ex = bx - ax,
+        ez = bz - az
+      const eMag = max(1, hypot(ex, ez))
+      const dotFwd = (ex * lFx + ez * lFz) / (eMag * lMag)
+      if (dotFwd > bestScore) {
+        bestScore = dotFwd
+        bestIdx = (j + 1) % n
+        bestDir = 1
+      }
+      if (-dotFwd > bestScore) {
+        bestScore = -dotFwd
+        bestIdx = j
+        bestDir = -1
+      }
+    }
+    if (bestScore > 0.2) {
+      cop._patrolDir = bestDir
+      cop.patrolIdx = bestIdx
     }
   }
-  const wp = city.world(lx, lz)
-  const fx = sin(cop.yaw),
-    fz = -cos(cop.yaw),
-    rx = cos(cop.yaw),
-    rz = sin(cop.yaw)
-  let speedCap = cop.patrolSpeed || 13.5
-  if (abs(turnFar) > 0.35) speedCap = min(speedCap, 11)
-  if (abs(turnNear) > 0.3) speedCap = min(speedCap, 9)
 
-  // Slow down smoothly for player or traffic ahead while patrolling normally.
-  let trafficPenalty = 0
-  const checkAhead = (o) => {
-    if (!o || o.hidden || o === cop) return
-    const dx = o.x - cop.x,
-      dz = o.z - cop.z
-    if (abs(dx) > 28 || abs(dz) > 28) return
-    const ahead = dx * fx + dz * fz
-    const lat = abs(dx * rx + dz * rz)
-    if (ahead > 2 && ahead < 22 && lat < 2.4) {
-      speedCap = min(speedCap, max(0, (ahead - 6) * 0.9))
-      if (ahead < 9) trafficPenalty = max(trafficPenalty, (9 - ahead) / 9)
-    }
-  }
-  checkAhead(sim.p)
-  for (let i = 0; i < sim.cars.length; i++) checkAhead(sim.cars[i])
-  for (let i = 0; i < (sim.policeFleet?.length || 0); i++) checkAhead(sim.policeFleet[i])
+  const pDir = cop._patrolDir || 1
+  const idx = ((cop.patrolIdx || 0) % n + n) % n
+  const prevPt = pts[(idx - pDir + n) % n]
+  const curPt = pts[idx]
+  const nxtPt = pts[(idx + pDir + n) % n]
+  const nxt2Pt = pts[(idx + 2 * pDir + n) % n]
 
-  const aimYaw = atan2(wp.x - cop.x, cop.z - wp.z)
-  const headingErr = wrapAngle(aimYaw - cop.yaw)
-  const { leftClear, rightClear } = probeSideWalls(sim, cop)
-  const distToPlayer = hypot(sim.p.x - cop.x, sim.p.z - cop.z)
-  return {
-    goalX: wp.x,
-    goalZ: wp.z,
-    headingErr,
-    crossErr: 0,
-    distToPlayer,
-    closingSpeed: 0,
-    turnNear,
-    turnFar,
-    leftClear,
-    rightClear,
-    speedCap,
-    trafficPenalty,
+  const curX = curPt[0] * city.sx,
+    curZ = curPt[1] * city.sz
+  const prevX = prevPt[0] * city.sx,
+    prevZ = prevPt[1] * city.sz
+
+  // If cruiser is far off its patrol loop (e.g. returning after a pursuit), route back via city-grid Dijkstra!
+  const onLoopLeg =
+    (prevPt[0] === curPt[0] &&
+      abs(cLoc.x - curX) < 11 &&
+      cLoc.z >= min(prevZ, curZ) - 14 &&
+      cLoc.z <= max(prevZ, curZ) + 14) ||
+    (prevPt[1] === curPt[1] &&
+      abs(cLoc.z - curZ) < 11 &&
+      cLoc.x >= min(prevX, curX) - 14 &&
+      cLoc.x <= max(prevX, curX) + 14)
+
+  if (!onLoopLeg) {
+    const st = pickStartGridNode(city, cop, cLoc.x, cLoc.z, curPt[0], curPt[1])
+    const pathLen = solveGridPath(st.startIx, st.startIz, curPt[0], curPt[1], city.sx, city.sz)
+    const p1Ix = st.startIx,
+      p1Iz = st.startIz
+    const p2Ix = pathLen > 1 ? pathNodeX[1] : nxtPt[0]
+    const p2Iz = pathLen > 1 ? pathNodeZ[1] : nxtPt[1]
+    const p3Ix = pathLen > 2 ? pathNodeX[2] : nxt2Pt[0]
+    const p3Iz = pathLen > 2 ? pathNodeZ[2] : nxt2Pt[1]
+    const p0x = st.onVert
+      ? p1Ix * city.sx
+      : abs(p1Ix * city.sx - cLoc.x) > 3
+        ? cLoc.x - Math.sign(p1Ix * city.sx - cLoc.x) * 20
+        : p1Ix * city.sx - Math.sign(st.lFx || 1) * 40
+    const p0z = st.onVert
+      ? abs(p1Iz * city.sz - cLoc.z) > 3
+        ? cLoc.z - Math.sign(p1Iz * city.sz - cLoc.z) * 20
+        : p1Iz * city.sz - Math.sign(st.lFz || -1) * 40
+      : p1Iz * city.sz
+
+    sampleCityCornerChain(
+      city,
+      cLoc.x,
+      cLoc.z,
+      p0x,
+      p0z,
+      p1Ix * city.sx,
+      p1Iz * city.sz,
+      p2Ix * city.sx,
+      p2Iz * city.sz,
+      p3Ix * city.sx,
+      p3Iz * city.sz,
+      p2Ix !== p1Ix || p2Iz !== p1Iz,
+      p3Ix !== p2Ix || p3Iz !== p2Iz,
+      laneOff,
+      laneOff,
+      null,
+      0,
+      1,
+    )
+    const res = analyzeTrajectory(sim, cop, patrolSpeed, false, wallScratch, obsScratch, false)
+    res.distToPlayer = distToPlayer
+    res.closingSpeed = 0
+    return res
   }
+
+  // On-loop patrol: smooth rounded fillet around curPt -> nxtPt, advancing patrolIdx ONLY after clearing the corner arc!
+  const pastArc = sampleCityCornerChain(
+    city,
+    cLoc.x,
+    cLoc.z,
+    prevX,
+    prevZ,
+    curX,
+    curZ,
+    nxtPt[0] * city.sx,
+    nxtPt[1] * city.sz,
+    nxt2Pt[0] * city.sx,
+    nxt2Pt[1] * city.sz,
+    true,
+    true,
+    laneOff,
+    laneOff,
+    null,
+    0,
+    1,
+  )
+  if (pastArc > 2.5) {
+    cop.patrolIdx = (idx + pDir + n) % n
+  }
+
+  const res = analyzeTrajectory(sim, cop, patrolSpeed, false, wallScratch, obsScratch, false)
+  res.distToPlayer = distToPlayer
+  res.closingSpeed = 0
+  return res
 }
 
 export function extractPoliceFeatures(out, sim, cop, plan) {
-  out[0] = clamp(cop.speed / 60, -0.4, 1.5)
+  out[0] = clamp((cop.speed || 0) / 60, -0.4, 1.5)
   out[1] = clamp((cop.side || 0) / 18, -1.5, 1.5)
   out[2] = clamp((cop.turn || 0) / 2.7, -1.5, 1.5)
-  out[3] = clamp(plan.headingErr, -Math.PI, Math.PI) / Math.PI
-  out[4] = clamp(plan.crossErr / 10, -1.5, 1.5)
-  out[5] = clamp(plan.distToPlayer / 80, 0, 2.0)
-  out[6] = clamp(plan.closingSpeed / 40, -1.5, 1.5)
-  out[7] = clamp(plan.turnNear, -1.6, 1.6)
-  out[8] = clamp(plan.turnFar, -1.6, 1.6)
-  out[9] = clamp(plan.leftClear / 10, 0, 1)
-  out[10] = clamp(plan.rightClear / 10, 0, 1)
-  out[11] = clamp(sim.climate?.wet || 0, 0, 1)
-  out[12] = clamp(plan.speedCap / 80, 0.1, 1.2)
+  out[3] = clamp((cop.steer || 0) / 0.6, -1, 1)
+  out[4] = clamp(plan.headingErr || 0, -Math.PI, Math.PI) / Math.PI
+  out[5] = clamp(plan.farHeadingErr ?? plan.headingErr ?? 0, -Math.PI, Math.PI) / Math.PI
+  out[6] = clamp((plan.crossErr || 0) / 9, -1.5, 1.5)
+  out[7] = clamp(plan.turnNear || 0, -1.6, 1.6)
+  out[8] = clamp(plan.turnFar || 0, -1.6, 1.6)
+  out[9] = clamp((plan.distToCorner ?? 90) / 90, 0, 1)
+  out[10] = clamp((plan.leftClear ?? 10) / 10, 0, 1)
+  out[11] = clamp((plan.rightClear ?? 10) / 10, 0, 1)
+  out[12] = clamp((plan.frontClear ?? 45) / 45, 0, 1)
+  out[13] = clamp((plan.frontLeftClear ?? 36) / 36, 0, 1)
+  out[14] = clamp((plan.frontRightClear ?? 36) / 36, 0, 1)
+  out[15] = clamp((plan.obsDist ?? 36) / 36, 0, 1)
+  out[16] = clamp((plan.obsLat ?? 0) / 4.5, -1, 1)
+  out[17] = clamp((cop.grade || 0) / 0.18, -1.5, 1.5)
+  out[18] = clamp(plan.wet ?? sim.climate?.wet ?? 0, 0, 1)
+  out[19] = clamp((plan.speedCap || 0) / 60, 0, 1.3)
   return out
 }
 
 const pNormBuf = new Float32Array(POLICE_INPUT_DIM)
 const pH1Buf = new Float32Array(POLICE_HIDDEN_DIM)
 const pH2Buf = new Float32Array(POLICE_HIDDEN_DIM)
+const pOutScratch = { steer: 0, gas: 0, brake: 0 }
 
-// 12 -> 32 (tanh) -> 32 (tanh) -> 3 ([tanh steer, sigmoid gas, sigmoid brake])
-export function inferPolicePolicy(features, model = activePoliceModel) {
-  if (!model || !model.w1) return null
+// 20 -> 48 (tanh) -> 48 (tanh) -> 3 ([tanh steer, sigmoid gas, sigmoid brake]), zero-GC hot path.
+export function inferPolicePolicy(features, model = activePoliceModel, out = null) {
+  if (
+    !model ||
+    !model.w1 ||
+    !model.mean ||
+    model.mean.length !== POLICE_INPUT_DIM ||
+    model.w1.length !== POLICE_INPUT_DIM * POLICE_HIDDEN_DIM ||
+    model.w2.length !== POLICE_HIDDEN_DIM * POLICE_HIDDEN_DIM ||
+    model.w3.length !== POLICE_HIDDEN_DIM * POLICE_OUTPUT_DIM
+  ) {
+    return null
+  }
   const { mean, std, w1, b1, w2, b2, w3, b3 } = model
   const inDim = POLICE_INPUT_DIM,
     hid = POLICE_HIDDEN_DIM
@@ -566,58 +1546,84 @@ export function inferPolicePolicy(features, model = activePoliceModel) {
     s1 += w3[hid + i] * h
     s2 += w3[2 * hid + i] * h
   }
-  return {
-    steer: clamp(tanh(s0), -1, 1),
-    gas: clamp(sigmoid(s1), 0, 1),
-    brake: clamp(sigmoid(s2), 0, 1),
-  }
+  const target = out || pOutScratch
+  target.steer = clamp(tanh(s0), -1, 1)
+  target.gas = clamp(sigmoid(s1), 0, 1)
+  target.brake = clamp(sigmoid(s2), 0, 1)
+  return target
 }
 
-// High-skill pursuit teacher policy used for Behavior Cloning + DAgger training (and fallback).
+// High-skill physics-grounded teacher policy used for Behavior Cloning + DAgger training (and fallback).
 export function expertPolicePolicy(sim, cop, plan) {
-  const speed = max(0, cop.speed)
-  const driftSlip = atan2(cop.side || 0, max(speed, 4))
-  const maxLock = min(0.62, (sim.race ? 0.48 : 0.56) / (1 + (speed * speed) / (sim.race ? 210 : 120)))
+  const speed = max(0, cop.speed || 0)
+  const beta = atan2(cop.side || 0, max(speed, 4))
+  const maxLock = min(0.6, (sim.race ? 0.48 : 0.56) / (1 + (speed * speed) / (sim.race ? 210 : 120)))
 
-  // Gentle wall-repulsion bias if hugging a curb/building wall.
+  // Wall repulsion using side (+/-90) AND front-diagonal (+/-28) rays!
   let wallBias = 0
-  if (plan.leftClear < 2.8) wallBias += ((2.8 - plan.leftClear) / 2.8) * 0.28
-  if (plan.rightClear < 2.8) wallBias -= ((2.8 - plan.rightClear) / 2.8) * 0.28
+  const lc = plan.leftClear ?? 10
+  const rc = plan.rightClear ?? 10
+  const fc = plan.frontClear ?? 45
+  const flc = plan.frontLeftClear ?? 36
+  const frc = plan.frontRightClear ?? 36
+  if (lc < 3.2) wallBias += ((3.2 - lc) / 3.2) * 0.36
+  if (rc < 3.2) wallBias -= ((3.2 - rc) / 3.2) * 0.36
+  if (flc < 11.5 && flc < frc - 0.6) wallBias += ((11.5 - flc) / 11.5) * 0.28
+  if (frc < 11.5 && frc < flc - 0.6) wallBias -= ((11.5 - frc) / 11.5) * 0.28
+
+  const hErr = plan.headingErr || 0
+  const absHErr = abs(hErr)
+  const bestFwd = max(fc, flc, frc)
+
+  // Feedforward curvature steer for immediate corner radius + pure-pursuit feedback + cross-track damping.
+  const kNear = clamp((plan.turnNear || 0) / 18, -0.14, 0.14)
+  const ffWheel = atan(POLICE_WHEELBASE * kNear) * 0.55
+
+  // Dual-regime slip stabilization (smooth blend so MLP fits with minimal steer MSE):
+  const overBlend = clamp((abs(beta) - 0.11) / 0.06, 0, 1) * (beta * (cop.turn || 0) < 0 ? 1 : 0)
+  const slipTerm = -beta * 0.45 * (1 - overBlend) + beta * 0.68 * overBlend
 
   const desiredWheel =
-    plan.headingErr * (1.35 + 0.009 * speed) +
-    wallBias -
-    driftSlip * 0.68 -
-    (cop.turn || 0) * 0.09
-  const steer = clamp(desiredWheel / max(0.02, maxLock), -1, 1)
+    ffWheel +
+    hErr * (1.28 + 0.008 * speed) +
+    clamp((plan.crossErr || 0) * 0.032, -0.18, 0.18) +
+    wallBias +
+    slipTerm -
+    (cop.turn || 0) * 0.085
+  const rawSteer = clamp(desiredWheel / max(0.02, maxLock), -1, 1)
 
-  const wet = sim.climate?.wet || 0
-  const wetScale = 1 - 0.16 * wet
-  let targetSpeed = plan.speedCap
-  if (sim.race) {
-    // Spline curvature budget (turnNear/turnFar are k * 18).
-    const k = max(abs(plan.turnNear), abs(plan.turnFar)) / 18
-    targetSpeed = min(targetSpeed, sqrt((17.5 * wetScale) / (k + 0.0005)))
-    if (abs(plan.headingErr) > 0.35) targetSpeed = min(targetSpeed, 26 * wetScale)
-  } else {
-    const kSpline = max(abs(plan.turnNear), abs(plan.turnFar)) / 18
-    const cornerV = sqrt((11.5 * wetScale) / (kSpline + 0.002))
-    targetSpeed = min(targetSpeed, max(12.5, cornerV))
-    if (abs(plan.headingErr) > 0.55) targetSpeed = min(targetSpeed, 14)
-    if (abs(plan.headingErr) > 1.0) targetSpeed = min(targetSpeed, 10)
-  }
-  if (plan.trafficPenalty > 0) targetSpeed *= clamp(1 - plan.trafficPenalty * 0.65, 0.25, 1)
-  if (abs(driftSlip) > 0.18) targetSpeed *= 0.84
+  // Smooth high-speed 180-degree reversal guard (no cliff discontinuity for MLP):
+  // brake cleanly in-lane before executing a tight turnaround!
+  const revGuard = clamp((absHErr - 1.35) / 0.45, 0, 1) * clamp((speed - 5.5) / 2.5, 0, 1)
+  const centerSteer = clamp(((rc - lc) * 0.04 + wallBias) / max(0.02, maxLock), -0.35, 0.35)
+  const steer = rawSteer * (1 - revGuard) + centerSteer * revGuard
 
-  const err = targetSpeed - cop.speed
+  // Target speed from physics braking envelope (already integrates curvature, steering lock, wet grip, grade, walls, traffic).
+  const wet = plan.wet ?? sim.climate?.wet ?? 0
+  let targetSpeed = plan.speedCap ?? 20
+  if (absHErr > 0.52) targetSpeed = min(targetSpeed, 12.2 * (1 - 0.12 * wet))
+  if (absHErr > 0.95) targetSpeed = min(targetSpeed, 8.2)
+  if (absHErr > 1.55) targetSpeed = min(targetSpeed, fc < 3.2 && bestFwd < 5.5 ? 0 : 5.4)
+  if (fc < 3.0 && bestFwd < 5.4) targetSpeed = 0
+  targetSpeed *= 1 - revGuard * 0.85
+  if (abs(beta) > 0.16) targetSpeed *= 0.82
+  if (plan.trafficPenalty > 0) targetSpeed = min(targetSpeed, max(2, targetSpeed * (1 - plan.trafficPenalty * 0.55)))
+
+  const err = targetSpeed - (cop.speed || 0)
+  // Grade compensation: add gentle gas bias uphill, ease throttle downhill.
+  const gradeBias = clamp((cop.grade || 0) * 1.4, -0.18, 0.22)
   let gas = 0,
     brake = 0
-  if (err >= 0) {
-    gas = clamp(0.32 + err / 5.5, 0, 1)
-    if (abs(driftSlip) > 0.2) gas *= 0.65
+  if (targetSpeed < 0.8 && speed < 1.2) {
+    gas = 0
+    brake = 0.78
+  } else if (err >= -0.25) {
+    gas = clamp(0.26 + err / 5.2 + gradeBias, 0, 1) * (1 - revGuard)
+    if (abs(beta) > 0.18) gas *= 0.62
   } else {
-    brake = clamp((-err - 0.5) / 7.5, 0, 1)
-    if (brake < 0.08) gas = clamp(0.2 + err * 0.15, 0, 0.2)
+    brake = clamp((-err - 0.35) / 6.2 - gradeBias * 0.5, 0, 1)
+    if (brake < 0.06) gas = clamp(0.14 + err * 0.18 + gradeBias, 0, 0.16)
   }
+  brake = max(brake, revGuard * 0.95)
   return { steer, gas, brake }
 }

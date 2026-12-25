@@ -502,6 +502,13 @@ p {
 #info b {
   color: var(--lime);
 }
+.timeLeft {
+  font-style: normal;
+  color: #cfe4ff;
+}
+.timeLeft.low {
+  color: #ff5a45;
+}
 #map {
   left: 3vw;
   bottom: 5vh;

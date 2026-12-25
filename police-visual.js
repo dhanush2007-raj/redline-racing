@@ -1,6 +1,9 @@
 import * as T from './vendor/three.module.min.js'
 import { shell, mesh, basic, texture, decal } from './vehicles.js'
-import { roadPose } from './elevation.js'
+
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v))
+const TIRE_RADIUS = 0.355
+const HUB_REST_Y = TIRE_RADIUS - 0.004
 
 // High-resolution 1024x256 procedural livery texture for sleek Tokyo Keishicho or US Panda Interceptors.
 function doorTexture(tokyo) {
@@ -212,8 +215,8 @@ export function createPoliceFleet(sim, scene, glow) {
     for (const s of [-1, 1]) {
       const door = mesh(body, new T.PlaneGeometry(2.04, 0.66), doorMat, s * 0.976, 0.56, 0.04)
       door.rotation.y = s > 0 ? Math.PI / 2 : -Math.PI / 2
-      // Gloss black lower side rocker / splitter skirt
-      mesh(body, new T.BoxGeometry(0.07, 0.17, 3.1), matteTrim, s * 0.955, 0.21, 0.02)
+      // Gloss black lower side rocker / splitter skirt (bottom flush with 0.15 m hull floor)
+      mesh(body, new T.BoxGeometry(0.07, 0.13, 3.1), matteTrim, s * 0.955, 0.22, 0.02)
       // Chrome beltline accent strip
       mesh(body, new T.BoxGeometry(0.025, 0.024, 2.02), chrome, s * 0.978, 0.89, 0.04)
       // Side wing mirror + patrol spotlight pod on A-pillar
@@ -267,7 +270,7 @@ export function createPoliceFleet(sim, scene, glow) {
         const spin = new T.Group()
         group.add(hub)
         hub.add(spin)
-        hub.position.set(s * 0.87, 0.355, end * 1.4)
+        hub.position.set(s * 0.87, HUB_REST_Y, end * 1.4)
         // Stationary brake caliper inside wheel
         mesh(hub, caliperGeo, caliperRed, s * 0.05, 0.06, end < 0 ? 0.11 : -0.11)
         const tire = mesh(spin, tireGeo, rubber)
@@ -283,7 +286,7 @@ export function createPoliceFleet(sim, scene, glow) {
           const sp = mesh(spin, spokeGeo, chrome, s * 0.132, 0, 0)
           sp.rotation.x = (k * Math.PI) / 5
         }
-        wheels.push({ hub, spin, front: end < 0 })
+        wheels.push({ hub, spin, front: end < 0, side: s, restY: HUB_REST_Y })
       }
     }
 
@@ -335,10 +338,13 @@ export function createPoliceFleet(sim, scene, glow) {
           transparent: true,
           opacity: 0,
           depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -2,
           blending: T.AdditiveBlending,
         }),
         x,
-        0.08,
+        0.055,
         0,
       )
       m.rotation.x = -Math.PI / 2
@@ -363,7 +369,20 @@ export function createPoliceFleet(sim, scene, glow) {
     }
   })
 
-  const interp = { x: 0, y: 0, z: 0, yaw: 0, grade: 0, speed: 0 }
+  const interp = {
+    x: 0,
+    y: 0,
+    z: 0,
+    yaw: 0,
+    grade: 0,
+    bank: 0,
+    slopeX: 0,
+    slopeZ: 0,
+    heave: 0,
+    pitch: 0,
+    roll: 0,
+    wheels: Array.from({ length: 4 }, () => ({ height: 0, spin: 0, steer: 0, compression: 0, load: 0 })),
+  }
 
   return (p, alpha = 1) => {
     // Reset pooled dynamic PointLights before assigning to the 2 nearest visible chasing cruisers.
@@ -382,28 +401,79 @@ export function createPoliceFleet(sim, scene, glow) {
         cop.visible = false
         continue
       }
-      sim.carPoseAt(cop, alpha, interp)
+      if (sim.policePoseAt) {
+        sim.policePoseAt(cop, alpha, interp)
+      } else {
+        sim.carPoseAt(cop, alpha, interp)
+        interp.grade = cop.grade || 0
+        interp.bank = cop.bank || 0
+        interp.slopeX = cop.slopeX || 0
+        interp.slopeZ = cop.slopeZ || 0
+        interp.heave = cop.suspension?.heave || 0
+        interp.pitch = cop.suspension?.pitch || 0
+        interp.roll = cop.suspension?.roll || 0
+        if (cop.suspension?.wheels) {
+          for (let wIdx = 0; wIdx < 4; wIdx++) {
+            const sw = cop.suspension.wheels[wIdx],
+              ow = interp.wheels[wIdx]
+            ow.height = sw.height
+            ow.spin = sw.spin
+            ow.steer = sw.steer
+            ow.compression = sw.compression
+            ow.load = sw.load
+          }
+        }
+      }
       const distSq = (interp.x - p.x) ** 2 + (interp.z - p.z) ** 2
       const visible = distSq < 250 * 250
       cop.visible = visible
       rig.group.visible = visible
       if (!visible) continue
 
-      interp.grade = cop.grade || 0
-      interp.speed = cop.speed || 0
-      const pose = roadPose((cop.surface ??= {}), interp, false, interp)
-      rig.group.position.set(interp.x, pose.y, interp.z)
-      rig.group.rotation.set(Math.atan(pose.grade), -interp.yaw, pose.bank, 'YXZ')
+      // cop.y / grade / bank already contain the exact road surface elevation & slope from locatePolice().
+      // Apply directly without re-running roadPose (prevents double wave height & double grade/bank).
+      const roadY = interp.y || 0
+      const roadGrade = interp.grade || 0
+      const roadBank = interp.bank || 0
+      rig.group.position.set(interp.x, roadY, interp.z)
+      rig.group.rotation.set(Math.atan(roadGrade), -interp.yaw, roadBank, 'YXZ')
 
-      const sus = cop.suspension
-      rig.body.position.y = sus.heave
-      rig.body.rotation.set(sus.pitch, 0, sus.roll)
+      // Mirror the exact interpolated ground pose into cop.surface so contact shadows stay flush on asphalt.
+      const surf = (cop.surface ??= {})
+      surf.x = interp.x
+      surf.y = roadY
+      surf.z = interp.z
+      surf.yaw = interp.yaw
+      surf.grade = roadGrade
+      surf.bank = roadBank
+      surf.slopeX = interp.slopeX || 0
+      surf.slopeZ = interp.slopeZ || 0
+
+      // Move all 4 wheel hubs vertically with real suspension travel so tires stay strictly on the asphalt.
+      let minWheelH = Infinity
       for (let wIdx = 0; wIdx < 4; wIdx++) {
-        const w = sus.wheels[wIdx],
+        const w = interp.wheels[wIdx],
           wr = rig.wheels[wIdx]
-        wr.spin.rotation.x = w.spin
-        if (wr.front) wr.hub.rotation.y = -w.steer
+        const wh = clamp(w.height || 0, -0.09, 0.085)
+        if (wh < minWheelH) minWheelH = wh
+        wr.hub.position.y = wr.restY + wh
+        wr.spin.rotation.x = w.spin || 0
+        const camber = wr.side * clamp((w.compression || 0) * 0.35, -0.075, 0.075)
+        wr.hub.rotation.set(0, wr.front ? -(w.steer || 0) : 0, camber, 'YXZ')
       }
+
+      // Apply realistic body heave/pitch/roll clamped against ground clipping and lifting off wheel arches.
+      const pitch = clamp(interp.pitch || 0, -0.048, 0.048)
+      const roll = clamp(interp.roll || 0, -0.068, 0.068)
+      const minHeave = Math.max(
+        -0.075,
+        0.015 + Math.abs(roll) * 0.96 + Math.abs(pitch) * 1.55 - 0.15,
+        0.015 + Math.abs(pitch) * 2.34 - 0.18,
+      )
+      const maxHeave = Math.min(0.065, minWheelH + 0.095)
+      const heave = clamp(interp.heave || 0, minHeave, Math.max(minHeave, maxHeave))
+      rig.body.position.y = heave
+      rig.body.rotation.set(pitch, 0, roll)
       rig.tailMat.color.setHex(cop.braking ? 0xff6238 : 0xcc1820)
 
       if (cop.chasing) {
@@ -420,7 +490,7 @@ export function createPoliceFleet(sim, scene, glow) {
         rig.blueHalo.material.opacity = bluePulse * 0.96
         rig.redSpill.material.opacity = redPulse * (0.2 + 0.24 * (1 - sim.climate.day))
         rig.blueSpill.material.opacity = bluePulse * (0.2 + 0.24 * (1 - sim.climate.day))
-        activeChasers.push({ distSq, x: interp.x, y: pose.y, z: interp.z, yaw: interp.yaw, redPulse, bluePulse })
+        activeChasers.push({ distSq, x: interp.x, y: roadY, z: interp.z, yaw: interp.yaw, redPulse, bluePulse })
       } else {
         // Calm patrolling unit: roof lightbar dark/unlit, zero flashes or spills!
         rig.redLensMat.color.setHex(0x3b0b10)

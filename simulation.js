@@ -1,9 +1,10 @@
-import { roadPose } from './elevation.js'
+import { elevation, roadPose } from './elevation.js'
+import { roadHeight } from './surface.js'
 import { countryTraffic, rivalTick } from './routes.js'
 import { Challenges } from './challenges.js'
 import { Climate } from './climate.js'
 import { City } from './city.js'
-import { Suspension } from './chassis.js'
+import { Suspension, streetSeam } from './chassis.js'
 import { damageState, impactAt, accumulate } from './damage.js'
 import { extractRivalFeatures, inferSmartRival, expertRivalPolicy, RIVAL_INPUT_DIM } from './ml-rival.js'
 import {
@@ -37,6 +38,14 @@ export const tracks = [
   model: i >= 2 ? 'Red Bull F1' : 'Toyota Supra MK4',
 }))
 export const LAPS = 3
+export const RACE_TIME_LIMITS = {
+  alpine: 210,
+  marina: 220,
+  'tokyo-street': 70,
+  'tokyo-pass': 360,
+  'coast-street': 90,
+  'coast-pass': 450,
+}
 export const DEFAULT_SENSITIVITY = 65
 export const DEFAULT_STEER_ANGLE = 'auto'
 export const AUTO_STEER_ANGLE = { street: 31, race: 22 }
@@ -355,6 +364,9 @@ export class Simulation {
     this.Z = this.stepZ * 3
     this.blocked = 0
     this.time = this.travel = 0
+    this.timeLimit = this.race ? RACE_TIME_LIMITS[track.id] || 210 : null
+    this.timedOut = false
+    this.finished = false
     this.cooldown = 0
     this.cars = []
     this.impact = 0
@@ -551,13 +563,37 @@ export class Simulation {
       cp.hidden = !!c.hidden
     }
     for (let i = 0; i < this.policeFleet.length; i++) {
-      const cop = this.policeFleet[i]
-      const cp = (cop.prev ??= {})
-      cp.x = cop.x
-      cp.y = cop.y || 0
-      cp.z = cop.z
-      cp.yaw = cop.yaw
-      cp.hidden = !!cop.hidden
+      this.snapPolicePrev(this.policeFleet[i])
+    }
+  }
+  snapPolicePrev(cop) {
+    const s = cop.suspension
+    let cp = cop.prev
+    if (!cp || !cp.wheels) {
+      cp = cop.prev = {
+        wheels: Array.from({ length: 4 }, () => ({ height: 0, spin: 0, steer: 0 })),
+      }
+    }
+    cp.x = cop.x
+    cp.y = cop.y || 0
+    cp.z = cop.z
+    cp.yaw = cop.yaw
+    cp.grade = cop.grade || 0
+    cp.bank = cop.bank || 0
+    cp.slopeX = cop.slopeX || 0
+    cp.slopeZ = cop.slopeZ || 0
+    cp.heave = s ? s.heave : 0
+    cp.pitch = s ? s.pitch : 0
+    cp.roll = s ? s.roll : 0
+    cp.hidden = !!cop.hidden
+    if (s) {
+      for (let wIdx = 0; wIdx < 4; wIdx++) {
+        const w = s.wheels[wIdx],
+          pw = cp.wheels[wIdx]
+        pw.height = w.height
+        pw.spin = w.spin
+        pw.steer = w.steer
+      }
     }
   }
   snapInterpolation() {
@@ -613,6 +649,62 @@ export class Simulation {
     out.z = prev.z + dz * t
     out.yaw = prev.yaw + angle(c.yaw - prev.yaw) * t
     return out
+  }
+  policePoseAt(cop, alpha, out) {
+    const a = clamp(alpha ?? 1, 0, 1),
+      prev = cop.prev,
+      s = cop.suspension
+    const snap = !prev || !prev.wheels || prev.hidden !== !!cop.hidden
+    const dx = snap ? 0 : cop.x - prev.x
+    const dz = snap ? 0 : cop.z - prev.z
+    const t = snap || dx * dx + dz * dz > 225 ? 1 : a
+    out.x = snap ? cop.x : prev.x + dx * t
+    out.y = snap ? cop.y || 0 : prev.y + ((cop.y || 0) - prev.y) * t
+    out.z = snap ? cop.z : prev.z + dz * t
+    out.yaw = snap ? cop.yaw : prev.yaw + angle(cop.yaw - prev.yaw) * t
+    out.grade = snap ? cop.grade || 0 : prev.grade + ((cop.grade || 0) - prev.grade) * t
+    out.bank = snap ? cop.bank || 0 : prev.bank + ((cop.bank || 0) - prev.bank) * t
+    out.slopeX = snap ? cop.slopeX || 0 : prev.slopeX + ((cop.slopeX || 0) - prev.slopeX) * t
+    out.slopeZ = snap ? cop.slopeZ || 0 : prev.slopeZ + ((cop.slopeZ || 0) - prev.slopeZ) * t
+    out.heave = s ? (snap ? s.heave : prev.heave + (s.heave - prev.heave) * t) : 0
+    out.pitch = s ? (snap ? s.pitch : prev.pitch + (s.pitch - prev.pitch) * t) : 0
+    out.roll = s ? (snap ? s.roll : prev.roll + (s.roll - prev.roll) * t) : 0
+    if (out.wheels && s) {
+      for (let i = 0; i < 4; i++) {
+        const w = s.wheels[i],
+          pw = prev?.wheels?.[i],
+          ow = out.wheels[i]
+        ow.height = snap || !pw ? w.height : pw.height + (w.height - pw.height) * t
+        ow.spin = snap || !pw ? w.spin : pw.spin + (w.spin - pw.spin) * t
+        ow.steer = snap || !pw ? w.steer : pw.steer + (w.steer - pw.steer) * t
+        ow.compression = w.compression
+        ow.load = w.load
+      }
+    }
+    return out
+  }
+  repair() {
+    const p = this.p
+    p.damage = damageState()
+    if (p.suspension?.wheels) {
+      for (let i = 0; i < p.suspension.wheels.length; i++) {
+        const w = p.suspension.wheels[i]
+        w.damage = 0
+        w.toe = 0
+        if (w.load > 0 && w.staticLoad > 0) {
+          const load = w.load / w.staticLoad
+          w.grip =
+            w.load *
+            (w.off ? 0.46 : w.curb ? 0.86 : 1) *
+            clamp(1 - 0.065 * (load - 1), 0.82, 1.065)
+        }
+      }
+    }
+    p.shock = 0
+    p.scrape = 0
+    this.lastHit = null
+    this.impact = 0
+    this.onRepair?.()
   }
   reset() {
     this.challenges?.reset()
@@ -702,10 +794,21 @@ export class Simulation {
         y: 0,
         z: pose.z,
         yaw: pose.yaw,
+        baseY: 0,
+        baseGrade: 0,
+        baseYaw: pose.yaw,
+        rise: 0,
         grade: 0,
         bank: 0,
         slopeX: 0,
         slopeZ: 0,
+        waveX: 0,
+        waveZ: 0,
+        normalAccel: 0,
+        mile: null,
+        tunnel: false,
+        wallHit: false,
+        wallClosing: 0,
         speed: d.speed,
         side: 0,
         turn: 0,
@@ -726,12 +829,68 @@ export class Simulation {
         suspension: new Suspension(this.policeSpec, false),
         damage: damageState(),
         surface: {},
-        prev: { x: pose.x, y: 0, z: pose.z, yaw: pose.yaw, hidden: false },
+        prev: null,
       }
-      roadPose(cop, cop, false, null)
-      cop.prev.y = cop.y || 0
+      this.locatePolice(cop)
+      this.snapPolicePrev(cop)
       return cop
     })
+  }
+  locatePolice(cop) {
+    const city = this.city
+    if (!city) return cop
+    const mile = city.outside(cop.x, cop.z) ? city.region.nearest(cop.x, cop.z) : null
+    cop.mile = mile
+    cop.tunnel = !!mile && city.region.tunnel(mile.s)
+    cop.baseY = mile?.y || 0
+    cop.baseGrade = mile?.grade || 0
+    cop.baseYaw = mile ? mile.yaw : cop.yaw
+    roadPose(cop, cop, false, mile)
+    const surf = (cop.surface ??= {})
+    surf.x = cop.x
+    surf.y = cop.y
+    surf.z = cop.z
+    surf.yaw = cop.yaw
+    surf.grade = cop.grade
+    surf.bank = cop.bank
+    surf.slopeX = cop.slopeX
+    surf.slopeZ = cop.slopeZ
+    return cop
+  }
+  samplePoliceSuspension(cop) {
+    this.locatePolice(cop)
+    const sus = cop.suspension
+    if (!sus || !this.city) return
+    const c = cos(cop.yaw),
+      s = sin(cop.yaw)
+    sus.normalAccel = clamp(cop.normalAccel || 0, -0.88 * 9.81, 1.2 * 9.81)
+    const mile = cop.mile
+    const tunnel = cop.tunnel
+    for (let i = 0; i < sus.wheels.length; i++) {
+      const w = sus.wheels[i]
+      const wx = cop.x + c * w.x - s * w.mountZ
+      const wz = cop.z + s * w.x + c * w.mountZ
+      const rough = roadHeight(wx, wz, false)
+      w.curb = false
+      w.off = false
+      if (mile) {
+        const ws = mile.s - w.mountZ * cos(cop.yaw - mile.yaw) - w.x * sin(cop.yaw - mile.yaw)
+        const joints = tunnel ? Math.exp(-Math.pow(sin((ws * Math.PI) / 15) * 31, 2)) * 0.006 : 0
+        w.terrain = rough * 0.76 + joints
+      } else if (this.city.bypass(wx, wz)) {
+        w.terrain = rough
+      } else {
+        const { x: u, z: v } = this.city.local(wx, wz)
+        const dx = abs(u - Math.round(u / this.stepX) * this.stepX),
+          dz = abs(v - Math.round(v / this.stepZ) * this.stepZ)
+        const seam = Math.max(
+          dx < 9.9 ? streetSeam(v, this.stepZ) : 0,
+          dz < 9.9 ? streetSeam(u, this.stepX) : 0,
+        )
+        w.terrain = rough + 0.011 * seam
+      }
+      w.terrain += elevation(wx, wz, false) - cop.rise - (wx - cop.x) * cop.waveX - (wz - cop.z) * cop.waveZ
+    }
   }
   clearWanted() {
     this.wanted.stars = 0
@@ -772,7 +931,10 @@ export class Simulation {
         cop.z = wp.z
         cop.yaw = atan2(p.x - wp.x, wp.z - p.z)
         cop.speed = 20
-        cop.prev = { x: cop.x, y: cop.y || 0, z: cop.z, yaw: cop.yaw, hidden: false }
+        cop.side = cop.turn = cop.steer = 0
+        cop.suspension?.reset()
+        this.locatePolice(cop)
+        this.snapPolicePrev(cop)
       }
     }
   }
@@ -1280,6 +1442,8 @@ export class Simulation {
       r = nx * cos(cop.yaw) + nz * sin(cop.yaw)
     const closing = -(cop.speed * f + cop.side * r)
     if (closing <= 0) return
+    cop.wallHit = true
+    cop.wallClosing = Math.max(cop.wallClosing || 0, closing)
     const tangent = cop.speed * r - cop.side * f
     const slide = Math.sign(tangent) * Math.max(0, abs(tangent) - 0.29 * closing)
     cop.speed = r * slide
@@ -1315,6 +1479,8 @@ export class Simulation {
     for (let fi = 0; fi < this.policeFleet.length; fi++) {
       const cop = this.policeFleet[fi]
       cop.hidden = inChallenge
+      cop.wallHit = false
+      cop.wallClosing = 0
       if (cop.hidden) {
         cop.sirenMode = 'off'
         continue
@@ -1349,7 +1515,7 @@ export class Simulation {
       let action
       if (policyOverride) {
         action = policyOverride(this, cop, plan)
-      } else if (!cop.chasing || cop._useExpert) {
+      } else if (cop._useExpert) {
         action = expertPolicePolicy(this, cop, plan)
       } else {
         extractPoliceFeatures(this._policeFeatures, this, cop, plan)
@@ -1416,10 +1582,9 @@ export class Simulation {
       const rev = Math.max(idle, cop.throttle * red * 0.34, Math.min(1, ratio) * red)
       cop.rpm = easeStep(cop.rpm, rev, cop.shift ? 21 : 13)
 
+      this.samplePoliceSuspension(cop)
       cop.suspension.integrate(stepDt, cop.ax, cop.ay, 0, 0)
-      const inTunnel =
-        this.city?.outside(cop.x, cop.z) && this.city.region.tunnel(this.city.region.nearest(cop.x, cop.z).s)
-      const mu = grip * (1 - (inTunnel ? 0 : this.climate.wet * 0.115))
+      const mu = grip * (1 - (cop.tunnel ? 0 : this.climate.wet * 0.115))
       const g = mu * 9.81
       const maxLock = Math.min(0.6, 0.56 / (1 + (speed * speed) / 120))
       cop.steer = easeStep(cop.steer, clamp(steerCmd * maxLock, -0.6, 0.6), 20)
@@ -1459,7 +1624,8 @@ export class Simulation {
         yawTorque += -w.z * fy - w.x * fx
         w.steer = steer
         const rolling = vx * cos(steer) + (v - cop.turn * w.z) * sin(steer)
-        w.omega = rolling / 0.36
+        if (w.load) w.omega = rolling / 0.355
+        else w.omega *= Math.exp(-stepDt * (0.15 + braking * 6))
         w.spin -= stepDt * w.omega
       }
       ax -= 9.81 * (cop.grade || 0)
@@ -1518,13 +1684,23 @@ export class Simulation {
           this.policeWall(cop, nx, nz, depth),
         )
       }
-      const copMile = this.city.outside(cop.x, cop.z) ? this.city.region.nearest(cop.x, cop.z) : null
-      roadPose(cop, cop, false, copMile)
 
       // Real physical momentum collision with player car.
       const cdx = cop.x - this.p.x,
         cdz = cop.z - this.p.z
-      if (cdx * cdx + cdz * cdz < 5.8 * 5.8) this.collide(cop)
+      if (cdx * cdx + cdz * cdz < 5.8 * 5.8) {
+        const preX = cop.x,
+          preZ = cop.z
+        this.collide(cop)
+        if (cop.x !== preX || cop.z !== preZ) {
+          for (const end of [-1.33, 0, 1.33]) {
+            this.city.wall(cop.x + sin(cop.yaw) * end, cop.z - cos(cop.yaw) * end, (nx, nz, depth) =>
+              this.policeWall(cop, nx, nz, depth),
+            )
+          }
+        }
+      }
+      this.locatePolice(cop)
     }
   }
   // A static wall absorbs closing velocity. Only tangential velocity survives, less scrape friction.
@@ -1716,6 +1892,11 @@ export class Simulation {
         this.wall(sign * cos(yaw), sign * sin(yaw), abs(offset) - edge)
       }
       if (p.progress >= len * LAPS) this.finished = true
+      else if (this.timeLimit != null && this.time >= this.timeLimit) {
+        this.timedOut = true
+        this.finished = true
+        this.cue?.('finish')
+      }
     } else {
       for (const end of [-1.33, 0, 1.33])
         this.city.wall(p.x + sin(p.yaw) * end, p.z - cos(p.yaw) * end, (x, z, d) => this.wall(x, z, d))
@@ -1855,6 +2036,9 @@ export class Simulation {
         cdz = c.z - p.z
       if (cdx * cdx + cdz * cdz < 5.8 * 5.8) this.collide(c)
     }
+  }
+  get timeRemaining() {
+    return this.timeLimit != null ? Math.max(0, this.timeLimit - this.time) : null
   }
   get position() {
     return 1 + this.cars.filter((c) => c.progress > this.p.progress).length

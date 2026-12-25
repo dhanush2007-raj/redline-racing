@@ -286,6 +286,9 @@ export function vehicle(f1, env, glow, night) {
   return {
     group,
     deform,
+    repair() {
+      deform(null)
+    },
     update(p) {
       group.position.set(p.x, 0, p.z)
       group.rotation.y = -p.yaw

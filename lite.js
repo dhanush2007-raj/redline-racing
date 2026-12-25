@@ -11,17 +11,32 @@ export class Lite {
       wheels: Array.from({ length: 4 }, () => ({ height: 0, spin: 0, steer: 0, compression: 0, damage: 0 })),
     }
     this.carPose = { x: 0, y: 0, z: 0, yaw: 0 }
+    this.policePose = { x: 0, y: 0, z: 0, yaw: 0, heave: 0, pitch: 0, roll: 0 }
   }
   quality(q) {
     this.limit = q === 'low' ? 600 : 1050
   }
   clear() {
+    if (this.sim && this._onRepair && this.sim.onRepair === this._onRepair) {
+      this.sim.onRepair = this._prevOnRepair || null
+    }
+    this._onRepair = this._prevOnRepair = null
     this.tiles = []
   }
+  repair() {
+    for (let i = 0; i < this.interp.wheels.length; i++) this.interp.wheels[i].damage = 0
+  }
   build(sim, q) {
-    this.sim = sim
-    this.quality(q)
     this.clear()
+    this.sim = sim
+    const prevOnRepair = sim.onRepair
+    this._prevOnRepair = prevOnRepair || null
+    this._onRepair = () => {
+      prevOnRepair?.()
+      this.repair()
+    }
+    sim.onRepair = this._onRepair
+    this.quality(q)
     this.cameraMode = 0
     const { road } = sim
     const tile = (color, ...points) => {
@@ -286,13 +301,21 @@ export class Lite {
     const renderList = visiblePolice.length ? [...sim.cars, ...visiblePolice, p] : [...sim.cars, p]
     for (const car of renderList) {
       if (car.hidden || (car === p && this.cameraMode >= 2)) continue
-      const cp = car === p ? pose : sim.carPoseAt(car, alpha, this.carPose)
+      const cp =
+        car === p
+          ? pose
+          : car.police && sim.policePoseAt
+            ? sim.policePoseAt(car, alpha, this.policePose)
+            : sim.carPoseAt(car, alpha, this.carPose)
       const [x, d, y] = local([
         cp.x,
         cp.z,
-        car === p ? pose.y : (cp.y || 0) + elevation(cp.x, cp.z, race),
+        car === p ? pose.y : car.police ? cp.y || 0 : (cp.y || 0) + elevation(cp.x, cp.z, race),
       ])
       if (d < 1 || d > 175) continue
+      const copHeave = car.police ? Math.max(-0.075, Math.min(0.065, cp.heave ?? car.suspension?.heave ?? 0)) : 0
+      const copPitch = car.police ? Math.max(-0.048, Math.min(0.048, cp.pitch ?? car.suspension?.pitch ?? 0)) : 0
+      const copRoll = car.police ? Math.max(-0.068, Math.min(0.068, cp.roll ?? car.suspension?.roll ?? 0)) : 0
       objects.push([
         d,
         () => {
@@ -316,6 +339,9 @@ export class Lite {
           if (car === p) {
             c.translate(0, -pose.heave + pose.pitch * 1.3)
             c.rotate(-pose.roll)
+          } else if (car.police) {
+            c.translate(0, -copHeave + copPitch * 1.3)
+            c.rotate(-copRoll)
           } else if (car.suspension && car.ml && sim.smartRival) {
             c.translate(0, -car.suspension.heave + car.suspension.pitch * 1.3)
             c.rotate(-car.suspension.roll)

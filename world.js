@@ -537,6 +537,10 @@ export class World {
     canvas.addEventListener('lostpointercapture', () => (this.drag = null))
   }
   clear() {
+    if (this.sim && this._onRepair && this.sim.onRepair === this._onRepair) {
+      this.sim.onRepair = this._prevOnRepair || null
+    }
+    this._onRepair = this._prevOnRepair = null
     if (!this.scene) return
     this.player?.cabin?.dispose()
     this.player?.deform(null)
@@ -557,6 +561,13 @@ export class World {
   async build(sim, quality) {
     this.clear()
     this.sim = sim
+    const prevOnRepair = sim.onRepair
+    this._prevOnRepair = prevOnRepair || null
+    this._onRepair = () => {
+      prevOnRepair?.()
+      this.repair()
+    }
+    sim.onRepair = this._onRepair
     const scene = (this.scene = new T.Scene()),
       glow = radial(),
       rnd = random(21)
@@ -583,6 +594,15 @@ export class World {
     this.snap = true
     this.quality(quality)
     this.cameraMode = 0
+  }
+  repair() {
+    // Restore any deformed 3D body vertices & sprites back to pristine stock geometry
+    // without snapping/resetting chase camera, velocity, or world state.
+    if (this.player?.repair) this.player.repair()
+    else this.player?.deform?.(null)
+    if (this.sim?.p?.damage) this.player?.deform?.(this.sim.p.damage)
+    this.kick = 0
+    for (let i = 0; i < this.interp.wheels.length; i++) this.interp.wheels[i].damage = 0
   }
   impact(m, contact) {
     if (m > 5) this.particles.burst(this.sim.p, m, contact)

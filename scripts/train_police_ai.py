@@ -1,7 +1,9 @@
 import json
 import math
+import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 import numpy as np
 
@@ -11,47 +13,59 @@ MODEL_JSON = ROOT / "assets" / "police-ai-model.json"
 WEIGHTS_JS = ROOT / "police-ai-weights.js"
 DATA_BIN = ROOT / "scripts" / ".police_train.bin"
 
-IN_DIM = 13
-HID = 32
+IN_DIM = 20
+HID = 48
 OUT_DIM = 3
 ROW_DIM = IN_DIM + OUT_DIM
+DAGGER_ROUNDS = 4
 
 
-def run_collector(mode: str, model_path: Path | None = None) -> np.ndarray:
-    cmd = ["node", str(COLLECTOR), mode, str(DATA_BIN)]
+def run_collector(mode: str, model_path: Path | None = None) -> tuple[np.ndarray, str]:
+    node_bin = shutil.which("node") or "node"
+    cmd = [node_bin, str(COLLECTOR), mode, str(DATA_BIN)]
     if model_path is not None:
         cmd.append(str(model_path))
+    t0 = time.perf_counter()
     res = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True)
+    dt = time.perf_counter() - t0
     if res.returncode != 0:
         print(res.stdout)
         print(res.stderr, file=sys.stderr)
-        raise RuntimeError(f"collector {mode} failed")
-    print(f"[{mode}] {res.stdout.strip()}")
-    if mode == "eval":
-        return np.empty((0, ROW_DIM), dtype=np.float32)
+        raise RuntimeError(f"collector {mode} failed (exit={res.returncode})")
+    out = res.stdout.strip()
+    print(f"[{mode}] ({dt:.1f}s) {out if len(out) < 300 else out[:300] + '...'}", flush=True)
+    if mode.startswith("eval"):
+        return np.empty((0, ROW_DIM), dtype=np.float32), out
     raw = np.fromfile(DATA_BIN, dtype=np.float32)
-    return raw.reshape(-1, ROW_DIM)
+    return raw.reshape(-1, ROW_DIM), out
 
 
 def sigmoid(x):
     return 1.0 / (1.0 + np.exp(-np.clip(x, -20.0, 20.0)))
 
 
-def train_mlp(X: np.ndarray, Y: np.ndarray, seed: int = 42, epochs: int = 38, batch_size: int = 256):
+def train_mlp(
+    X: np.ndarray,
+    Y: np.ndarray,
+    seed: int = 42,
+    epochs: int = 48,
+    batch_size: int = 512,
+    dagger_rounds: int = DAGGER_ROUNDS,
+):
     rng = np.random.default_rng(seed)
     n = len(X)
     idx = rng.permutation(n)
     split = int(n * 0.9)
     tr_idx, va_idx = idx[:split], idx[split:]
 
-    mean = X[tr_idx].mean(axis=0)
-    std = X[tr_idx].std(axis=0)
-    std = np.where(std < 1e-4, 1.0, std)
-    Xn = (X - mean) / std
-    X_tr, Y_tr = Xn[tr_idx], Y[tr_idx]
-    X_va, Y_va = Xn[va_idx], Y[va_idx]
+    mean = X[tr_idx].mean(axis=0).astype(np.float32)
+    std = X[tr_idx].std(axis=0).astype(np.float32)
+    std = np.where(std < 1e-4, 1.0, std).astype(np.float32)
+    Xn = ((X - mean) / std).astype(np.float32)
+    X_tr, Y_tr = Xn[tr_idx], Y[tr_idx].astype(np.float32)
+    X_va, Y_va = Xn[va_idx], Y[va_idx].astype(np.float32)
 
-    # Xavier init
+    # Xavier / Glorot initialization for tanh hidden layers
     w1 = (rng.standard_normal((HID, IN_DIM)) * math.sqrt(2.0 / (IN_DIM + HID))).astype(np.float32)
     b1 = np.zeros(HID, dtype=np.float32)
     w2 = (rng.standard_normal((HID, HID)) * math.sqrt(2.0 / (HID + HID))).astype(np.float32)
@@ -63,13 +77,15 @@ def train_mlp(X: np.ndarray, Y: np.ndarray, seed: int = 42, epochs: int = 38, ba
     m_opt = [np.zeros_like(p) for p in params]
     v_opt = [np.zeros_like(p) for p in params]
     t_step = 0
-    weights_out = np.array([2.4, 1.0, 1.2], dtype=np.float32)
+    # Prioritize crisp steering and early corner braking
+    weights_out = np.array([3.2, 1.0, 1.5], dtype=np.float32)
 
     best_val = 1e9
     best_params = None
+    best_per = [1.0, 1.0, 1.0]
 
     for ep in range(epochs):
-        lr = 0.004 * (0.5 * (1.0 + math.cos(math.pi * ep / epochs))) + 0.0002
+        lr = 0.0036 * (0.5 * (1.0 + math.cos(math.pi * ep / epochs))) + 0.00012
         perm = rng.permutation(len(X_tr))
         for start in range(0, len(X_tr), batch_size):
             b = perm[start : start + batch_size]
@@ -104,12 +120,16 @@ def train_mlp(X: np.ndarray, Y: np.ndarray, seed: int = 42, epochs: int = 38, ba
 
             grads = [gw1, gb1, gw2, gb2, gw3, gb3]
             t_step += 1
+            bc1 = 1.0 - 0.9**t_step
+            bc2 = 1.0 - 0.999**t_step
             for i, (p, g) in enumerate(zip(params, grads)):
-                g = g + 1e-4 * p if p.ndim == 2 else g
+                g = np.clip(g, -2.0, 2.0)
+                if p.ndim == 2:
+                    g = g + 1e-4 * p
                 m_opt[i] = 0.9 * m_opt[i] + 0.1 * g
                 v_opt[i] = 0.999 * v_opt[i] + 0.001 * (g * g)
-                mh = m_opt[i] / (1.0 - 0.9**t_step)
-                vh = v_opt[i] / (1.0 - 0.999**t_step)
+                mh = m_opt[i] / bc1
+                vh = v_opt[i] / bc2
                 p -= lr * mh / (np.sqrt(vh) + 1e-8)
 
         # Validation MSE
@@ -126,9 +146,11 @@ def train_mlp(X: np.ndarray, Y: np.ndarray, seed: int = 42, epochs: int = 38, ba
 
     w1, b1, w2, b2, w3, b3 = best_params
     return {
+        "arch": [IN_DIM, HID, HID, OUT_DIM],
         "meta": {
             "method": "behavior_cloning_plus_dagger",
-            "daggerRounds": 3,
+            "arch": [IN_DIM, HID, HID, OUT_DIM],
+            "daggerRounds": dagger_rounds,
             "samples": int(n),
             "valMse": round(best_val, 6),
             "perOutputMse": [round(x, 6) for x in best_per],
@@ -146,32 +168,51 @@ def train_mlp(X: np.ndarray, Y: np.ndarray, seed: int = 42, epochs: int = 38, ba
 
 
 def save_model(model: dict):
-    MODEL_JSON.write_text(json.dumps(model, separators=(",", ":")), encoding="utf-8")
+    raw = json.dumps(model, separators=(",", ":"))
+    MODEL_JSON.write_text(raw, encoding="utf-8")
     WEIGHTS_JS.write_text(
-        "// Auto-generated by scripts/train_police_ai.py (12->32->32->3 BC + 3-round DAgger MLP).\n"
-        f"export const POLICE_AI_MODEL = {json.dumps(model, separators=(',', ':'))}\n",
+        f"// Auto-generated by scripts/train_police_ai.py ({IN_DIM}->{HID}->{HID}->{OUT_DIM} BC + {DAGGER_ROUNDS}-round DAgger MLP).\n"
+        f"export const POLICE_AI_MODEL = {raw}\n",
         encoding="utf-8",
     )
+    print(f"Saved model: {len(raw)/1024:.1f} KB JSON, params={model['meta']['params']}", flush=True)
 
 
 def main():
-    all_data = [run_collector("collect")]
-    for r in range(1, 4):
+    t_start = time.perf_counter()
+    bc_data, _ = run_collector("collect")
+    all_data = [bc_data]
+
+    for r in range(1, DAGGER_ROUNDS + 1):
         stacked = np.concatenate(all_data, axis=0)
-        print(f"Training round {r} on {len(stacked)} samples...")
-        model = train_mlp(stacked[:, :IN_DIM], stacked[:, IN_DIM:], seed=100 + r, epochs=32 if r < 3 else 45)
+        print(f"Training BC+DAgger stage {r}/{DAGGER_ROUNDS} on {len(stacked)} samples...", flush=True)
+        model = train_mlp(
+            stacked[:, :IN_DIM],
+            stacked[:, IN_DIM:],
+            seed=100 + r * 31,
+            epochs=38 if r < DAGGER_ROUNDS else 48,
+            batch_size=512,
+            dagger_rounds=r,
+        )
         save_model(model)
-        print(f"Round {r} val_mse={model['meta']['valMse']} per={model['meta']['perOutputMse']}")
-        if r < 3:
-            all_data.append(run_collector("dagger", MODEL_JSON))
-    # Final DAgger round + final fit
-    all_data.append(run_collector("dagger", MODEL_JSON))
+        print(f"Stage {r} val_mse={model['meta']['valMse']} per={model['meta']['perOutputMse']}", flush=True)
+        dag_data, _ = run_collector("dagger", MODEL_JSON)
+        all_data.append(dag_data)
+
     stacked = np.concatenate(all_data, axis=0)
-    print(f"Final training on {len(stacked)} samples...")
-    model = train_mlp(stacked[:, :IN_DIM], stacked[:, IN_DIM:], seed=777, epochs=50)
+    print(f"Final training on {len(stacked)} total samples ({DAGGER_ROUNDS} DAgger rounds)...", flush=True)
+    model = train_mlp(
+        stacked[:, :IN_DIM],
+        stacked[:, IN_DIM:],
+        seed=777,
+        epochs=65,
+        batch_size=512,
+        dagger_rounds=DAGGER_ROUNDS,
+    )
     save_model(model)
-    print(f"Final model saved: {model['meta']}")
-    run_collector("eval", MODEL_JSON)
+    print(f"Final model saved ({time.perf_counter() - t_start:.1f}s): {model['meta']}", flush=True)
+    _, eval_out = run_collector("eval", MODEL_JSON)
+    print(eval_out, flush=True)
     if DATA_BIN.exists():
         DATA_BIN.unlink()
 

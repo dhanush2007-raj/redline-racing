@@ -63,6 +63,7 @@ export function contactShadows(sim, scene) {
   scene.add(shadows)
   const pose = new T.Object3D()
   function add(c) {
+    if (!Number.isFinite(c.x) || !Number.isFinite(c.z) || !Number.isFinite(c.yaw)) return
     pose.position.set(c.x, (c.y || 0) + 0.032, c.z)
     pose.rotation.set(Math.atan(c.grade || 0), -c.yaw, c.bank || 0, 'YXZ')
     pose.updateMatrix()

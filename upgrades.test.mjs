@@ -12,20 +12,28 @@ import {
   DEFAULT_STEER_ANGLE,
   AUTO_STEER_ANGLE,
   AUTO_WHEEL_DEG,
+  RACE_TIME_LIMITS,
   idmAccel,
   pickCircuitLane,
   POLICE_CRASH_THRESHOLD,
   POLICE_PURSUIT_SECONDS,
 } from './simulation.js'
+import { elevation, roadPose } from './elevation.js'
 import { inferSmartRival, getSmartRivalModel } from './ml-rival.js'
 import {
   getPoliceModel,
   inferPolicePolicy,
   computePursuitPlan,
+  computePatrolPlan,
   extractPoliceFeatures,
   nextCityIntersection,
   POLICE_INPUT_DIM,
+  POLICE_HIDDEN_DIM,
 } from './police-ai.js'
+import { createPoliceFleet } from './police-visual.js'
+import { contactShadows } from './contact.js'
+import { vehicle } from './vehicles.js'
+import { Lite } from './lite.js'
 import * as T from './vendor/three.module.min.js'
 import { GLTFLoader } from './vendor/GLTFLoader.js'
 import { MeshoptDecoder } from './vendor/meshopt_decoder.module.js'
@@ -837,41 +845,618 @@ test('multi-unit police patrol normally in free roam, nearest unit chases on >2 
   assert.equal(s.wanted.stars, 0, 'Crashes during a free-roam race must NEVER trigger police chase')
 })
 
-test('trained 2x32 Police Pursuit Neural Network navigates intersections and surrounds player in free roam', () => {
+test('trained 2x48 Police ML Neural Network navigates corners, S-bends, bypass, mountain pass & patrols cleanly on both free-roam maps', () => {
   const model = getPoliceModel()
-  assert(model && Array.isArray(model.w1) && model.w1.length === POLICE_INPUT_DIM * 32)
-  assert(model.w2.length === 32 * 32 && model.w3.length === 32 * 3)
-  assert(model.w1.every(Number.isFinite) && model.w3.every(Number.isFinite))
-  assert(model.meta?.samples >= 30000)
+  assert(model && Array.isArray(model.w1) && model.w1.length === POLICE_INPUT_DIM * POLICE_HIDDEN_DIM)
+  assert.equal(model.w2.length, POLICE_HIDDEN_DIM * POLICE_HIDDEN_DIM)
+  assert.equal(model.w3.length, POLICE_HIDDEN_DIM * 3)
+  assert.equal(model.mean.length, POLICE_INPUT_DIM)
+  assert.equal(model.std.length, POLICE_INPUT_DIM)
+  assert(model.w1.every(Number.isFinite) && model.w2.every(Number.isFinite) && model.w3.every(Number.isFinite))
+  assert(model.meta?.samples >= 100000, `Expected large multi-round DAgger dataset, got ${model.meta?.samples}`)
+
+  const jsonPath = path.join(repoDir, 'assets', 'police-ai-model.json')
+  const jsonStat = fs.statSync(jsonPath)
+  assert(jsonStat.size < 60 * 1024, `police-ai-model.json should stay compact (<60 KB), got ${jsonStat.size}`)
+  const jsonModel = JSON.parse(fs.readFileSync(jsonPath, 'utf8'))
+  assert.equal(jsonModel.w1.length, POLICE_INPUT_DIM * POLICE_HIDDEN_DIM)
+  assert.equal(jsonModel.w2.length, POLICE_HIDDEN_DIM * POLICE_HIDDEN_DIM)
+  assert.equal(jsonModel.w3.length, POLICE_HIDDEN_DIM * 3)
+
+  // Extreme / out-of-range features must stay finite and bounded
+  const extreme = inferPolicePolicy(new Float32Array(POLICE_INPUT_DIM).fill(99))
+  assert(extreme && Number.isFinite(extreme.steer) && extreme.steer >= -1 && extreme.steer <= 1)
+  assert(Number.isFinite(extreme.gas) && extreme.gas >= 0 && extreme.gas <= 1)
+  assert(Number.isFinite(extreme.brake) && extreme.brake >= 0 && extreme.brake <= 1)
 
   const hop = nextCityIntersection(0, 0, 2, -2, 128, 128)
   assert(Math.abs(hop.ix) + Math.abs(hop.iz) === 1)
 
+  const checkInBounds = (sim, cop) => {
+    const city = sim.city
+    if (city.outside(cop.x, cop.z)) {
+      assert(Math.abs(city.region.nearest(cop.x, cop.z).offset) < 10.5)
+    } else if (city.bypass(cop.x, cop.z)) {
+      assert(Math.abs(city.nearest(cop.x, cop.z).offset) < 10.5)
+    } else {
+      const { x, z } = city.local(cop.x, cop.z)
+      assert(Math.abs(x) <= sim.X + 10.5 && Math.abs(z) <= sim.Z + 10.5)
+      assert(
+        Math.min(
+          Math.abs(x - Math.round(x / sim.stepX) * sim.stepX),
+          Math.abs(z - Math.round(z / sim.stepZ) * sim.stepZ),
+        ) < 10.5,
+      )
+    }
+  }
+
+  // 1. Calm NN patrol across Tokyo Drift & Miami Coast (clear + rain): zero wall crashes, smooth driving, strict bounds
   for (const ti of [0, 1]) {
-    const s = new Simulation(tracks[ti])
+    for (const weather of ['clear', 'rain']) {
+      const s = new Simulation(tracks[ti])
+      let wallTicks = 0,
+        severeHits = 0,
+        speedSum = 0,
+        samples = 0
+      const plan0 = computePatrolPlan(s, s.policeFleet[0])
+      for (const k of ['leftClear', 'rightClear', 'frontClear', 'frontLeftClear', 'frontRightClear']) {
+        assert(Number.isFinite(plan0[k]) && plan0[k] >= 0, `Missing/invalid sensor ${k}`)
+      }
+      for (let i = 0; i < 120 * 12; i++) {
+        s.tick(1 / 120, {}, { trans: 'auto', weather })
+        for (const c of s.policeFleet) {
+          if (c.wallHit) wallTicks++
+          if ((c.wallClosing || 0) >= 6) severeHits++
+          speedSum += Math.abs(c.speed)
+          samples++
+          if (i % 60 === 0) checkInBounds(s, c)
+        }
+      }
+      const avgSpd = speedSum / Math.max(1, samples)
+      assert.equal(severeHits, 0, `${tracks[ti].id} patrol (${weather}) had ${severeHits} severe wall hits`)
+      assert(wallTicks / samples < 0.002, `${tracks[ti].id} patrol (${weather}) wall tick rate too high: ${wallTicks}/${samples}`)
+      assert(avgSpd > 10, `${tracks[ti].id} patrol (${weather}) avg speed too low: ${avgSpd.toFixed(1)}`)
+    }
+  }
+
+  // 2. Active multi-unit NN pursuit across City corners / S-bends, Coastal Bypass, and Mountain Pass (both maps, dry & rain)
+  const chaseScenarios = [
+    { ti: 0, area: 'city', weather: 'clear' },
+    { ti: 0, area: 'bypass', weather: 'rain' },
+    { ti: 0, area: 'mountain', weather: 'clear' },
+    { ti: 1, area: 'city', weather: 'rain' },
+    { ti: 1, area: 'bypass', weather: 'clear' },
+    { ti: 1, area: 'mountain', weather: 'rain' },
+  ]
+  for (const sc of chaseScenarios) {
+    const s = new Simulation(tracks[sc.ti])
     s.cars = []
-    s.p.speed = 12
-    s.wanted.stars = 2
+    const city = s.city
+    if (sc.area === 'bypass') {
+      Object.assign(s.p, city.at(120, 0), { speed: 18 })
+      for (let k = 0; k < 2; k++) {
+        const c = s.policeFleet[k]
+        Object.assign(c, city.at(88 - k * 14, k ? -2.4 : 2.4), { speed: 18, side: 0, turn: 0 })
+        s.locatePolice(c)
+        s.snapPolicePrev(c)
+      }
+    } else if (sc.area === 'mountain') {
+      Object.assign(s.p, city.region.at(320, 0), { speed: 20 })
+      for (let k = 0; k < 2; k++) {
+        const c = s.policeFleet[k]
+        Object.assign(c, city.region.at(286 - k * 14, k ? -2.2 : 2.2), { speed: 20, side: 0, turn: 0 })
+        s.locatePolice(c)
+        s.snapPolicePrev(c)
+      }
+    } else {
+      s.p.speed = 14
+    }
+    s.locate()
+    s.wanted.stars = sc.area === 'city' ? 3 : 2
     s.wanted.timer = 70
     s.wanted.active = true
-    s.dispatchNearestPolice(2)
+    s.dispatchNearestPolice(s.wanted.stars)
     const chasers = s.policeFleet.filter((c) => c.chasing)
-    assert.equal(chasers.length, 2)
+    assert.equal(chasers.length, s.wanted.stars)
+
     const feat = new Float32Array(POLICE_INPUT_DIM)
     const plan = computePursuitPlan(s, chasers[0], 0)
     extractPoliceFeatures(feat, s, chasers[0], plan)
     const pred = inferPolicePolicy(feat)
     assert(pred.steer >= -1 && pred.steer <= 1 && pred.gas >= 0 && pred.gas <= 1 && pred.brake >= 0 && pred.brake <= 1)
 
-    let minDist = Infinity
-    for (let i = 0; i < 120 * 16; i++) {
-      s.tick(1 / 120, { gas: s.p.speed < 14 }, { trans: 'auto' })
+    let minDist = Infinity,
+      wallTicks = 0,
+      severeHits = 0,
+      totalCopTicks = 0
+    for (let i = 0; i < 120 * 14; i++) {
+      let inp
+      if (sc.area === 'bypass') {
+        const ref = city.nearest(s.p.x, s.p.z)
+        const goal = city.at(Math.min(city.length - 4, ref.s + 10 + s.p.speed * 0.4), 0)
+        const diff = angle(Math.atan2(goal.x - s.p.x, s.p.z - goal.z) - s.p.yaw)
+        inp = { gas: s.p.speed < 24, brake: s.p.speed > 27, left: diff < -0.02, right: diff > 0.02, hand: false }
+      } else if (sc.area === 'mountain') {
+        const ref = city.region.nearest(s.p.x, s.p.z)
+        const goal = city.region.at(Math.min(city.region.length - 4, ref.s + 10 + s.p.speed * 0.4), 0)
+        const diff = angle(Math.atan2(goal.x - s.p.x, s.p.z - goal.z) - s.p.yaw)
+        inp = { gas: s.p.speed < 24, brake: s.p.speed > 27, left: diff < -0.02, right: diff > 0.02, hand: false }
+      } else {
+        inp = { gas: s.p.speed < 14, brake: false, left: false, right: false, hand: false }
+      }
+      s.tick(1 / 120, inp, { trans: 'auto', weather: sc.weather })
       for (const c of chasers) {
+        totalCopTicks++
         const d = Math.hypot(s.p.x - c.x, s.p.z - c.z)
         if (d < minDist) minDist = d
+        if (c.wallHit) wallTicks++
+        if ((c.wallClosing || 0) >= 8) severeHits++
+        if (i % 60 === 0) checkInBounds(s, c)
       }
     }
-    assert(minDist < 28, `${tracks[ti].id}: patrolling units dispatched to chase should close within 28 m, got ${minDist.toFixed(1)}`)
+    assert.equal(severeHits, 0, `${tracks[sc.ti].id} ${sc.area} (${sc.weather}) had ${severeHits} severe wall hits`)
+    assert(
+      wallTicks / totalCopTicks < 0.01,
+      `${tracks[sc.ti].id} ${sc.area} (${sc.weather}) wall-hit rate too high: ${wallTicks}/${totalCopTicks}`,
+    )
+    assert(
+      minDist < 28,
+      `${tracks[sc.ti].id} ${sc.area} (${sc.weather}) chasers should close within 28 m, got ${minDist.toFixed(1)}`,
+    )
+  }
+})
+
+test('strictly grounded 4-wheel police physics, 3D/2D visuals, and contact shadows (zero floating / zero double-elevation)', () => {
+  const prevDoc = globalThis.document
+  const prevW = globalThis.innerWidth
+  const prevH = globalThis.innerHeight
+  const prevDpr = globalThis.devicePixelRatio
+  globalThis.innerWidth = 800
+  globalThis.innerHeight = 600
+  globalThis.devicePixelRatio = 1
+  // Minimal Canvas 2D mock for texture() / createPoliceFleet() / Lite() inside Node
+  const makeCtx = () => {
+    const ops = []
+    return {
+      ops,
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      font: '',
+      textAlign: '',
+      textBaseline: '',
+      globalAlpha: 1,
+      fillRect() {},
+      strokeRect() {},
+      clearRect() {},
+      beginPath() {},
+      closePath() {},
+      moveTo() {},
+      lineTo() {},
+      arc() {},
+      fill() {},
+      stroke() {},
+      fillText() {},
+      save() {
+        ops.push(['save'])
+      },
+      restore() {
+        ops.push(['restore'])
+      },
+      translate(x, y) {
+        ops.push(['translate', x, y])
+      },
+      rotate(r) {
+        ops.push(['rotate', r])
+      },
+      scale() {},
+      createLinearGradient() {
+        return { addColorStop() {} }
+      },
+      createRadialGradient() {
+        return { addColorStop() {} }
+      },
+    }
+  }
+  globalThis.document = {
+    createElement() {
+      const ctx = makeCtx()
+      return { width: 0, height: 0, getContext: () => ctx }
+    },
+  }
+
+  try {
+    for (const ti of [0, 1]) {
+      const sim = new Simulation(tracks[ti])
+      const city = sim.city
+      const cop = sim.policeFleet[0]
+
+      // 1. Exact grounding across wave crests, dips, city grid, coastal bypass, and steep mountain slopes/tunnels
+      const samplePoses = [
+        city.pose(0, 0, 0),
+        city.pose(sim.stepX, -sim.stepZ, Math.PI / 2),
+        city.at(160, 2.2),
+        city.region.at(120, 0),
+        city.region.at(city.region.length * 0.45, -2.0),
+        city.region.at(city.region.length * 0.78, 2.0),
+      ]
+      for (const pose of samplePoses) {
+        Object.assign(cop, pose, { speed: 24, side: 0, turn: 0 })
+        sim.locatePolice(cop)
+        const mile = city.outside(cop.x, cop.z) ? city.region.nearest(cop.x, cop.z) : null
+        const expected = roadPose({}, cop, false, mile)
+        assert(Math.abs(cop.y - expected.y) < 1e-6, `${tracks[ti].id} cop.y mismatch: ${cop.y} vs ${expected.y}`)
+        assert(Math.abs(cop.grade - expected.grade) < 1e-6)
+        assert(Math.abs(cop.bank - expected.bank) < 1e-6)
+        assert(Math.abs(cop.surface.y - expected.y) < 1e-6)
+        // Confirm wave height is NEVER double-added
+        const expectedY = (mile?.y || 0) + elevation(cop.x, cop.z, false)
+        assert(Math.abs(cop.y - expectedY) < 1e-6)
+      }
+
+      // 2. Real 4-wheel suspension unloading on crests & compression in dips along undulating mountain road
+      const weight = sim.policeSpec.mass * 9.81
+      let sawCrestUnload = false,
+        sawDipCompress = false,
+        maxWheelTravel = 0
+      cop.suspension.reset()
+      for (let i = 0; i < 360; i++) {
+        const q = city.region.at(45 + i * 1.1, 2.2)
+        Object.assign(cop, q, { speed: 30, side: 0, turn: 0, ax: 0, ay: 0 })
+        sim.samplePoliceSuspension(cop)
+        cop.suspension.integrate(1 / 120, 0, 0, 0, 0)
+        const totalLoad = cop.suspension.wheels.reduce((sum, w) => sum + w.load, 0)
+        for (const w of cop.suspension.wheels) {
+          assert(Number.isFinite(w.height) && Math.abs(w.height) < 0.12)
+          assert(Number.isFinite(w.load) && w.load >= 0)
+          maxWheelTravel = Math.max(maxWheelTravel, Math.abs(w.height))
+        }
+        if (cop.normalAccel < -0.5 && totalLoad < weight * 0.96) sawCrestUnload = true
+        if (cop.normalAccel > 0.5 && totalLoad > weight * 1.04) sawDipCompress = true
+      }
+      assert(sawCrestUnload, `${tracks[ti].id} police suspension should unload over crests`)
+      assert(sawDipCompress, `${tracks[ti].id} police suspension should compress in dips`)
+      assert(maxWheelTravel > 0.002, `${tracks[ti].id} police wheels should articulate over surface`)
+
+      // 3. dispatchNearestPolice() far-relocation (>750 m) immediately grounds cop.y & syncs cop.prev.y
+      const farCop = sim.policeFleet[4]
+      farCop.chasing = false
+      const farPose = city.region.at(city.region.length * 0.5, 0)
+      Object.assign(farCop, farPose)
+      sim.locatePolice(farCop)
+      assert(Math.hypot(farCop.x - sim.p.x, farCop.z - sim.p.z) > 750)
+      sim.dispatchNearestPolice(5)
+      const relocExpY = elevation(farCop.x, farCop.z, false)
+      assert(Math.abs(farCop.y - relocExpY) < 1e-6, 'Relocated far cruiser must be grounded immediately')
+      assert(Math.abs(farCop.prev.y - farCop.y) < 1e-6, 'Relocated far cruiser prev.y must snap to grounded y')
+
+      // 4. 3D police-visual.js + contact.js grounding & wheel hub articulation (zero double elevation!)
+      const scene = new T.Scene()
+      const glow = new T.Texture()
+      const updatePolice = createPoliceFleet(sim, scene, glow)
+      const updateShadows = contactShadows(sim, scene)
+      const shadowMesh = scene.children.find((o) => o.isInstancedMesh)
+      const policeGroups = scene.children.filter((o) => o.isGroup)
+      assert.equal(policeGroups.length, sim.policeFleet.length)
+
+      // Move cruiser #0 onto a high wave crest near player (where double-elevation would float >0.4 m!)
+      let bestCrest = { x: sim.p.x, z: sim.p.z, h: -Infinity }
+      for (let dz = -40; dz <= 40; dz += 2) {
+        const h = elevation(sim.p.x, sim.p.z + dz, false)
+        if (h > bestCrest.h) bestCrest = { x: sim.p.x, z: sim.p.z + dz, h }
+      }
+      assert(bestCrest.h > 0.25, 'Expected noticeable wave crest near player')
+      Object.assign(cop, { x: bestCrest.x, z: bestCrest.z, yaw: 0, speed: 15, hidden: false })
+      cop.suspension.wheels[0].height = 0.032
+      cop.suspension.heave = 0.01
+      sim.locatePolice(cop)
+      sim.snapPolicePrev(cop)
+      updatePolice(sim.p, 1)
+      updateShadows(sim.p)
+
+      const rigGroup = policeGroups[0]
+      assert(Math.abs(rigGroup.position.y - bestCrest.h) < 0.002, `3D police car floated/sank: group.y=${rigGroup.position.y} vs road=${bestCrest.h}`)
+      // Verify contact shadow matrix Y matches grounded roadY + 0.032 (zero double-elevation)
+      const mat = new T.Matrix4()
+      let foundShadow = false
+      for (let idx = 0; idx < shadowMesh.count; idx++) {
+        shadowMesh.getMatrixAt(idx, mat)
+        const ex = mat.elements[12],
+          ey = mat.elements[13],
+          ez = mat.elements[14]
+        if (Math.hypot(ex - cop.x, ez - cop.z) < 0.05) {
+          assert(Math.abs(ey - (bestCrest.h + 0.032)) < 0.002, `Police shadow floated: y=${ey} vs ${bestCrest.h + 0.032}`)
+          foundShadow = true
+        }
+      }
+      assert(foundShadow, 'Expected contact shadow instance for visible grounded police cruiser')
+      // Verify front-left wheel hub tracks w.height vertically (HUB_REST_Y=0.351 + 0.032 = 0.383)
+      const wheelHubs = rigGroup.children.filter((ch) => ch.isGroup && ch.children.length === 2)
+      assert.equal(wheelHubs.length, 4)
+      assert(Math.abs(wheelHubs[0].position.y - (0.351 + 0.032)) < 0.002)
+    }
+
+    // 5. Lite 2D renderer: zero double elevation & independent per-cruiser heave/pitch/roll (no closure clobber)
+    const simLite = new Simulation(tracks[0])
+    const canvas = { width: 800, height: 600, clientWidth: 800, clientHeight: 600, getContext: () => makeCtx() }
+    const ctx = makeCtx()
+    canvas.getContext = () => ctx
+    const lite = new Lite(canvas)
+    lite.build(simLite, 'medium')
+    const c0 = simLite.policeFleet[0],
+      c1 = simLite.policeFleet[1]
+    // Place both cruisers directly in front of player at distinct depths and opposite roll angles
+    Object.assign(c0, { x: simLite.p.x - 1.5, z: simLite.p.z - 18, yaw: 0, hidden: false })
+    Object.assign(c1, { x: simLite.p.x + 1.5, z: simLite.p.z - 28, yaw: 0, hidden: false })
+    c0.suspension.roll = 0.045
+    c1.suspension.roll = -0.052
+    simLite.locatePolice(c0)
+    simLite.locatePolice(c1)
+    simLite.snapPolicePrev(c0)
+    simLite.snapPolicePrev(c1)
+    lite.render(1 / 60, 1)
+    const rots = ctx.ops.filter((op) => op[0] === 'rotate').map((op) => op[1])
+    assert(
+      rots.some((r) => Math.abs(r - -0.045) < 1e-4) && rots.some((r) => Math.abs(r - 0.052) < 1e-4),
+      `Lite renderer must preserve distinct per-cruiser roll angles (saw ${JSON.stringify(rots)})`,
+    )
+  } finally {
+    globalThis.document = prevDoc
+    globalThis.innerWidth = prevW
+    globalThis.innerHeight = prevH
+    globalThis.devicePixelRatio = prevDpr
+  }
+})
+
+test('pure car repair (sim.repair) restores body, suspension & 3D mesh while preserving position, speed, active police chase and active races', () => {
+  // 1. Free Roam during active 3-star police chase at high speed
+  const s = new Simulation(tracks[0])
+  s.cars = []
+  Object.assign(s.p, { x: -4.2, z: -22, yaw: 0.12, speed: 28.5, side: 1.4, gear: 3 })
+  s.locate()
+  const fakeCiv = { x: s.p.x, z: s.p.z - 5, yaw: 0, speed: 5 }
+  for (let h = 1; h <= 5; h++) {
+    s.time += 2.0
+    s.recordHit(24, 0.25, 0.96, 3, undefined, fakeCiv)
+  }
+  assert.equal(s.wanted.stars, 3)
+  assert.equal(s.wanted.active, true)
+  assert.equal(s.policeFleet.filter((c) => c.chasing).length, 3)
+  assert(s.p.damage.events.length > 0 && s.p.damage.power < 1)
+  assert(s.p.suspension.wheels.some((w) => w.damage > 0 && w.toe !== 0))
+
+  // Build real 3D body mesh and deform it to confirm onRepair restores pristine stock vertices
+  const box = new T.BoxGeometry(1.8, 0.9, 4.48, 8, 4, 16)
+  const pristinePos = box.attributes.position.array.slice()
+  const bodyGroup = new T.Group()
+  const panel = new T.Mesh(box)
+  panel.position.set(0, 0.55, 0)
+  bodyGroup.add(panel)
+  const deform = bodyDamage(bodyGroup)
+  deform(s.p.damage)
+  assert.notEqual(panel.geometry, box, 'Body mesh should be deformed before repair')
+
+  let repairHookCalls = 0
+  s.onRepair = () => {
+    repairHookCalls++
+    deform(null)
+    deform(s.p.damage)
+  }
+  const snap = {
+    x: s.p.x,
+    y: s.p.y,
+    z: s.p.z,
+    yaw: s.p.yaw,
+    speed: s.p.speed,
+    side: s.p.side,
+    gear: s.p.gear,
+    stars: s.wanted.stars,
+    timer: s.wanted.timer,
+    chasingIds: s.policeFleet.filter((c) => c.chasing).map((c) => c.id),
+  }
+
+  s.repair()
+  assert.equal(repairHookCalls, 1)
+  assert.equal(s.p.damage.events.length, 0)
+  assert.equal(s.p.damage.power, 1)
+  assert.equal(s.p.damage.aero, 1)
+  assert.equal(s.p.damage.front, 0)
+  assert(s.p.suspension.wheels.every((w) => w.damage === 0 && w.toe === 0))
+  assert.equal(s.p.shock, 0)
+  assert.equal(s.p.scrape, 0)
+  assert.equal(s.lastHit, null)
+  assert.equal(s.impact, 0)
+  assert.equal(panel.geometry, box, '3D mesh must be restored to pristine stock geometry on repair')
+  assert.deepEqual(panel.geometry.attributes.position.array, pristinePos)
+  // Strictly preserved driving & pursuit state
+  assert.equal(s.p.x, snap.x)
+  assert.equal(s.p.y, snap.y)
+  assert.equal(s.p.z, snap.z)
+  assert.equal(s.p.yaw, snap.yaw)
+  assert.equal(s.p.speed, snap.speed)
+  assert.equal(s.p.side, snap.side)
+  assert.equal(s.p.gear, snap.gear)
+  assert.equal(s.wanted.stars, snap.stars)
+  assert.equal(s.wanted.active, true)
+  assert.equal(s.wanted.timer, snap.timer)
+  assert.deepEqual(
+    s.policeFleet.filter((c) => c.chasing).map((c) => c.id),
+    snap.chasingIds,
+  )
+
+  // 2. Active Free-Roam street race: sim.repair() preserves active challenge run, elapsed time, gate index & velocity
+  s.challenges.start('street')
+  stepSim(s, 4.5, { gas: true })
+  assert(s.challenges.run && s.challenges.run.started)
+  s.recordHit(22, 0, 1, 0)
+  assert(s.p.damage.events.length > 0)
+  const raceSnap = {
+    x: s.p.x,
+    z: s.p.z,
+    speed: s.p.speed,
+    elapsed: s.challenges.run.elapsed,
+    index: s.challenges.run.index,
+  }
+  s.repair()
+  assert.equal(s.p.damage.events.length, 0)
+  assert(s.challenges.run, 'Repair must NOT cancel active street race')
+  assert.equal(s.challenges.run.elapsed, raceSnap.elapsed)
+  assert.equal(s.challenges.run.index, raceSnap.index)
+  assert.equal(s.p.x, raceSnap.x)
+  assert.equal(s.p.z, raceSnap.z)
+  assert.equal(s.p.speed, raceSnap.speed)
+
+  // 3. Active F1 circuit race: sim.repair() preserves progress, time, speed & aero restoration
+  const f1 = new Simulation(tracks[2])
+  f1.countdown = 0
+  stepSim(f1, 4, { gas: true })
+  f1.recordHit(28, 0, 1, 0)
+  assert(f1.p.damage.aero < 1)
+  const f1Snap = { progress: f1.p.progress, time: f1.time, speed: f1.p.speed }
+  f1.repair()
+  assert.equal(f1.p.damage.aero, 1)
+  assert.equal(f1.p.progress, f1Snap.progress)
+  assert.equal(f1.time, f1Snap.time)
+  assert.equal(f1.p.speed, f1Snap.speed)
+
+  // 4. Static UI wiring check: R / #recover invokes sim.repair() (never sim.reset() or view.snap = true)
+  const mainJs = fs.readFileSync(path.join(repoDir, 'main.js'), 'utf8')
+  const recoverBlock = mainJs.match(/if \(k === 'recover'\) \{([\s\S]*?)\}/)
+  assert(recoverBlock, 'Expected recover action handler in main.js')
+  assert(recoverBlock[1].includes('sim.repair()'), 'R / #recover must call sim.repair()')
+  assert(!recoverBlock[1].includes('sim.reset()'), 'R / #recover must NOT call sim.reset()')
+  assert(!recoverBlock[1].includes('view.snap = true'), 'R / #recover must NOT snap camera')
+  const html = fs.readFileSync(path.join(repoDir, 'index.html'), 'utf8')
+  assert(/id="recover"[\s\S]*?aria-label="Repair car"/.test(html), '#recover aria-label should say Repair car')
+})
+
+test('calibrated race time limits on all 6 races allow normal completion and cleanly reset back to normal game/free roam on expiry', () => {
+  // 1. Verify exported RACE_TIME_LIMITS covers all 6 races with realistic calibrated budgets
+  assert.deepEqual(Object.keys(RACE_TIME_LIMITS).sort(), [
+    'alpine',
+    'coast-pass',
+    'coast-street',
+    'marina',
+    'tokyo-pass',
+    'tokyo-street',
+  ])
+  for (const [key, limit] of Object.entries(RACE_TIME_LIMITS)) {
+    assert(Number.isFinite(limit) && limit >= 45 && limit <= 600, `Unexpected limit ${key}=${limit}`)
+  }
+
+  // 2. Circuit races (Alpine GP & Marina GP): normal 3-lap completion inside limit + clean expiry on timeout
+  for (const ti of [2, 3]) {
+    const track = tracks[ti]
+    const sim = new Simulation(track)
+    assert.equal(sim.timeLimit, RACE_TIME_LIMITS[track.id])
+    assert.equal(sim.timedOut, false)
+    assert.equal(sim.timeRemaining, sim.timeLimit)
+
+    // Countdown must NOT eat into race timeLimit
+    stepSim(sim, 2.0, {})
+    assert(sim.countdown > 0 && sim.time === 0 && sim.timeRemaining === sim.timeLimit)
+
+    // Normal 3-lap run completes well inside timeLimit
+    const p = sim.p
+    for (let i = 0; i < 120 * (sim.timeLimit + 10) && !sim.finished; i++) {
+      const goal = sim.road.at(p.progress + 6 + p.speed * 0.47)
+      const diff = angle(Math.atan2(goal.x - p.x, p.z - goal.z) - p.yaw)
+      let target = 74
+      for (let d = 0; d <= 120; d += 10) {
+        const k = Math.abs(angle(sim.road.at(p.progress + d + 10).yaw - sim.road.at(p.progress + d - 10).yaw)) / 20
+        target = Math.min(target, Math.sqrt(10 / (k + 0.0005) + 23 * d))
+      }
+      sim.tick(
+        1 / 120,
+        { gas: p.speed < target, brake: p.speed > target + 1, left: diff < -0.007, right: diff > 0.007, hand: false },
+        { trans: 'auto', sens: DEFAULT_SENSITIVITY },
+      )
+    }
+    assert.equal(sim.finished, true, `${track.name} should finish`)
+    assert.equal(sim.timedOut, false, `${track.name} normal run must NOT time out (t=${sim.time.toFixed(1)}s / ${sim.timeLimit}s)`)
+    assert(sim.time < sim.timeLimit && sim.timeRemaining > 20, `${track.name} should finish with human margin`)
+
+    // Timeout expiry test: stalling past timeLimit marks timedOut & finished cleanly with 0 remaining
+    const stalled = new Simulation(track)
+    stalled.countdown = 0
+    let finishCue = false
+    stalled.cue = (k) => {
+      if (k === 'finish') finishCue = true
+    }
+    stalled.time = stalled.timeLimit - 0.05
+    stepSim(stalled, 0.2, {})
+    assert.equal(stalled.timedOut, true, `${track.name} should mark timedOut on expiry`)
+    assert.equal(stalled.finished, true, `${track.name} should finish cleanly on expiry`)
+    assert.equal(stalled.timeRemaining, 0)
+    assert.equal(finishCue, true)
+    const stoppedTime = stalled.time
+    stepSim(stalled, 0.5, { gas: true })
+    assert.equal(stalled.time, stoppedTime, 'Timed-out circuit race must stay cleanly halted')
+  }
+
+  // 3. Free-roam races (Tokyo street/pass, Miami street/pass): normal completion inside limit + clean Free Roam reset on expiry
+  for (const ti of [0, 1]) {
+    const track = tracks[ti]
+    for (const id of ['street', 'pass']) {
+      const sim = new Simulation(track)
+      const events = sim.challenges
+      const expectedLimit = RACE_TIME_LIMITS[`${track.id}-${id}`]
+      const ev = events.events.find((e) => e.id === id)
+      assert.equal(ev.timeLimit, expectedLimit, `${track.id}-${id} timeLimit should match RACE_TIME_LIMITS`)
+
+      // Normal completion inside calibrated time limit (street tested directly here; pass also covered in upstream + timed check)
+      events.start(id)
+      assert.equal(sim.countdown, 3)
+      assert.equal(events.timeRemaining, expectedLimit)
+      // Countdown does not consume race time limit
+      stepSim(sim, 2.0, {})
+      assert.equal(events.run.elapsed, 0)
+      assert.equal(events.timeRemaining, expectedLimit)
+
+      // Drive normal run to finish inside timeLimit
+      const p = sim.p
+      const route = events.run.event.route
+      for (let i = 0; i < 120 * (expectedLimit + 10) && !events.result && !events.timedOut; i++) {
+        const a = route.nearest(p.x, p.z)
+        const goal = route.at(a.s + 5 + p.speed * 0.44)
+        const diff = angle(Math.atan2(goal.x - p.x, p.z - goal.z) - p.yaw)
+        let target = 51
+        for (let d = 0; d < 90; d += 5) {
+          const bend = Math.abs(angle(route.at(a.s + d + 10).yaw - route.at(a.s + d - 10).yaw)) / 20
+          target = Math.min(target, Math.sqrt(8.2 / (bend + 0.0005) + 14 * d))
+        }
+        sim.tick(
+          1 / 120,
+          { gas: p.speed < target, brake: p.speed > target + 1, left: diff < -0.015, right: diff > 0.015, hand: false },
+          { trans: 'auto', sens: DEFAULT_SENSITIVITY },
+        )
+      }
+      assert(events.result && !events.timedOut, `${track.id}-${id} normal run should finish inside ${expectedLimit}s`)
+
+      // Timeout expiry: start race, finish countdown, expire timer -> cleanly returns to normal Free Roam!
+      const expSim = new Simulation(track)
+      const expEvents = expSim.challenges
+      expEvents.start(id)
+      stepSim(expSim, 3.1, {})
+      assert.equal(expSim.countdown, 0)
+      assert(expEvents.run && expEvents.run.started, `${track.id}-${id} should start after countdown even if player stalls`)
+      expEvents.run.elapsed = expectedLimit - 0.05
+      stepSim(expSim, 0.2, {})
+      assert.equal(expEvents.run, null, `${track.id}-${id} expired run must clear challenges.run`)
+      assert.equal(expEvents.result, null, `${track.id}-${id} expiry must not trigger win-modal result`)
+      assert(expEvents.timedOut && expEvents.timedOut.event.id === id)
+      assert.equal(expSim.countdown, 0, `${track.id}-${id} expiry must leave zero stuck countdown`)
+      assert(expEvents.toast.includes('Time up'), `${track.id}-${id} expiry should show Time up toast`)
+      assert(expEvents.wait > 0)
+      assert(
+        expSim.cars.every((c) => c.hidden === (c.rival != null)),
+        `${track.id}-${id} expiry must restore all civilian traffic and hide race rivals`,
+      )
+      // Verify normal Free Roam driving & police patrol resume immediately without broken state
+      stepSim(expSim, 1.0, { gas: true })
+      assert(expSim.policeFleet.every((c) => !c.hidden), `${track.id}-${id} expiry must resume patrolling police`)
+      assert(expSim.p.speed > 5, `${track.id}-${id} player must drive normally in Free Roam after expiry`)
+    }
   }
 })
 

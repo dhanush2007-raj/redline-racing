@@ -63,7 +63,7 @@ const names = [
   'Shift up',
   'Shift down',
   'Change camera',
-  'Recover and repair',
+  'Repair car',
   'Pause',
   'City challenges',
 ]
@@ -330,11 +330,15 @@ function pause() {
   playing = false
   clear()
   audio.mute()
-  dialog(sim.finished ? 'Race complete' : 'Paused', false)
+  dialog(sim.finished ? (sim.timedOut ? 'Time up' : 'Race complete') : 'Paused', false)
   $('result').textContent =
     tracks[selected].name +
     '  ·  ' +
-    (sim.finished ? 'P' + sim.position + ' / 6  ·  ' + clock(sim.time) : tracks[selected].model)
+    (sim.finished
+      ? sim.timedOut
+        ? 'Time limit reached  ·  P' + sim.position + ' / 6'
+        : 'P' + sim.position + ' / 6  ·  ' + clock(sim.time)
+      : tracks[selected].model)
   $('resume').hidden = $('close').hidden = !!sim.finished
 }
 function resume() {
@@ -389,9 +393,8 @@ function action(k, pressed) {
       view.cameraMode
     ]
   if (k === 'recover') {
-    sim.reset()
+    sim.repair()
     view.kick = 0
-    view.snap = true
   }
   if (settings.trans === 'manual' && !sim.countdown && (k === 'up' || k === 'down'))
     sim.gear(k === 'up' ? 1 : -1)
@@ -592,17 +595,32 @@ function refreshHint() {
     '  Pause' +
     (sim.race ? '' : '   ·   ' + key('events') + '  Challenges')
 }
-const clock = (s) => Math.floor(s / 60) + ':' + (s % 60).toFixed(2).padStart(5, '0')
+const clock = (s) => {
+  const t = Math.max(0, Math.round(s * 100))
+  return Math.floor(t / 6000) + ':' + ((t % 6000) / 100).toFixed(2).padStart(5, '0')
+}
+const raceClock = (s) => {
+  const t = Math.max(0, Math.round(s * 10))
+  return Math.floor(t / 600) + ':' + ((t % 600) / 10).toFixed(1).padStart(4, '0')
+}
+const limitClock = (s) => {
+  const t = Math.max(0, Math.round(s))
+  return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0')
+}
 function hud() {
   const { race, road, cars, p, track, time, countdown } = sim
   const streetRaceGo = !!(sim.challenges?.run?.gates && sim.challenges.run.started && sim.challenges.run.elapsed < 1)
   $('message').textContent = countdown
     ? Math.ceil(countdown)
-    : (race && time < 1) || streetRaceGo
-      ? 'GO!'
-      : sim.wrong
-        ? 'Wrong way'
-        : ''
+    : race && sim.timedOut
+      ? 'Time up'
+      : (race && time < 1) || streetRaceGo
+        ? 'GO!'
+        : sim.wrong
+          ? 'Wrong way'
+          : ''
+  const rem = sim.timeRemaining
+  const lowTime = rem != null && rem <= 15 && countdown <= 0
   $('info').innerHTML = race
     ? '<b>P' +
       sim.position +
@@ -611,7 +629,14 @@ function hud() {
       ' / ' +
       LAPS +
       '<br>' +
-      clock(time)
+      clock(time) +
+      (rem != null
+        ? ' &nbsp;·&nbsp; <span class="timeLeft' +
+          (lowTime ? ' low' : '') +
+          '">' +
+          clock(rem) +
+          ' left</span>'
+        : '')
     : '<b>' +
       (sim.mile ? sim.city.region.name(sim.mile.s) : track.name) +
       '</b><br>' +
@@ -661,11 +686,7 @@ function hud() {
   if (sim.blocked > 1.1) {
     $('cue').textContent = matchMedia('(pointer: coarse)').matches
       ? 'Hold brake to reverse'
-      : 'Hold ' +
-        keyName(settings.keys.brake) +
-        ' to reverse · ' +
-        keyName(settings.keys.recover) +
-        ' to recover'
+      : 'Hold ' + keyName(settings.keys.brake) + ' to reverse'
     $('cue').hidden = false
   }
   const course = road || sim.challenges?.run?.event.route
@@ -962,6 +983,7 @@ function showEvents(result) {
       e.description +
       '</p><small>Gold ' +
       scoreText(e.id, e.targets[2]) +
+      (e.timeLimit != null ? ' · Limit ' + limitClock(e.timeLimit) : '') +
       (best !== undefined ? '　 Best ' + scoreText(e.id, best) : '') +
       '</small>'
     button.onmouseenter = button.onfocus = () => overview(e.id)
@@ -992,7 +1014,9 @@ function showObjective() {
     p = sim.p
   if (r) {
     let title = r.event.name,
-      detail = sim.countdown > 0 ? 'Get ready…' : 'Accelerate to start'
+      detail =
+        (sim.countdown > 0 ? 'Get ready…' : 'Accelerate to start') +
+        (r.timeLimit != null ? ' · ' + raceClock(r.timeLimit) + ' limit' : '')
     if (r.started) {
       if (r.event.id === 'drift') {
         title = scoreText('drift', r.score)
@@ -1009,7 +1033,16 @@ function showObjective() {
           : r.event.id === 'sprint'
             ? 'Gate ' + (r.index + 1) + '/12 · ' + r.elapsed.toFixed(1) + ' s'
             : 'Speed trap · ' + Math.round(p.speed * 3.6) + ' km/h'
-        detail = dir + ' · ' + Math.round(Math.hypot(dx, dz)) + ' m'
+        const rem = r.timeLimit != null ? Math.max(0, r.timeLimit - r.elapsed) : null
+        const low = rem != null && rem <= 15
+        detail =
+          dir +
+          ' · ' +
+          Math.round(Math.hypot(dx, dz)) +
+          ' m' +
+          (rem != null
+            ? ' · <em class="timeLeft' + (low ? ' low' : '') + '">' + raceClock(rem) + ' left</em>'
+            : '')
       }
     }
     goal.innerHTML = '<b>' + title + '</b><span>' + detail + '</span>'
