@@ -6,6 +6,16 @@ import { City } from './city.js'
 import { Suspension } from './chassis.js'
 import { damageState, impactAt, accumulate } from './damage.js'
 import { extractRivalFeatures, inferSmartRival, expertRivalPolicy, RIVAL_INPUT_DIM } from './ml-rival.js'
+import {
+  computePursuitPlan,
+  extractPoliceFeatures,
+  inferPolicePolicy,
+  expertPolicePolicy,
+  POLICE_INPUT_DIM,
+  POLICE_CRASH_THRESHOLD,
+  POLICE_PURSUIT_SECONDS,
+} from './police-ai.js'
+export { POLICE_CRASH_THRESHOLD, POLICE_PURSUIT_SECONDS }
 import { CatmullRomCurve3, Vector3 } from './vendor/three.module.min.js'
 export const clamp = (v, a, b) => Math.max(a, Math.min(v, b))
 export const wrap = (v, n) => ((v % n) + n) % n
@@ -310,6 +320,28 @@ const specs = [
     grip: 1.81,
   },
 ]
+const policeSpecs = [
+  {
+    mass: 1620,
+    wheelbase: 2.76,
+    red: 7400,
+    idle: 900,
+    caps: [72, 118, 168, 215, 265, 315],
+    power: 335000,
+    drag: 0.37,
+    grip: 1.24,
+  },
+  {
+    mass: 840,
+    wheelbase: 3.4,
+    red: 14500,
+    idle: 3500,
+    caps: [108, 146, 180, 220, 255, 294, 332, 372],
+    power: 760000,
+    drag: 0.76,
+    grip: 1.86,
+  },
+]
 export class Simulation {
   constructor(track) {
     this.track = track
@@ -332,7 +364,10 @@ export class Simulation {
       ? (AUTO_WHEEL_DEG.race * 0.5) / AUTO_STEER_ANGLE.race
       : (AUTO_WHEEL_DEG.street * 0.5) / AUTO_STEER_ANGLE.street
     this._mlFeatures = new Float32Array(RIVAL_INPUT_DIM)
+    this._policeFeatures = new Float32Array(POLICE_INPUT_DIM)
     this._nearCache = null
+    this.policeSpec = policeSpecs[+this.race]
+    this.police = this.createPoliceState()
     this.p = {
       suspension: new Suspension(this.spec, this.race),
       damage: damageState(),
@@ -512,6 +547,15 @@ export class Simulation {
       cp.yaw = c.yaw
       cp.hidden = !!c.hidden
     }
+    if (this.police) {
+      const cop = this.police
+      const cp = (cop.prev ??= {})
+      cp.x = cop.x
+      cp.y = cop.y || 0
+      cp.z = cop.z
+      cp.yaw = cop.yaw
+      cp.hidden = !!cop.hidden
+    }
   }
   snapInterpolation() {
     this.capturePrev()
@@ -594,7 +638,163 @@ export class Simulation {
       reverse: false,
       rpm: this.spec.idle,
     })
+    this.resetPolice()
     this.snapInterpolation()
+  }
+  createPoliceState() {
+    return {
+      police: true,
+      active: false,
+      hidden: true,
+      visible: false,
+      crashes: 0,
+      lastCrashTime: -99,
+      lastRamTime: -99,
+      timer: 0,
+      heat: 0,
+      evadedTimer: 0,
+      lightsPhase: 0,
+      sirenMode: 'off',
+      dist: Infinity,
+      closingSpeed: 0,
+      x: 0,
+      y: 0,
+      z: 0,
+      yaw: 0,
+      grade: 0,
+      bank: 0,
+      slopeX: 0,
+      slopeZ: 0,
+      speed: 0,
+      side: 0,
+      turn: 0,
+      steer: 0,
+      gear: 1,
+      rpm: this.policeSpec.idle,
+      shift: 0,
+      throttle: 0,
+      pedal: 0,
+      ax: 0,
+      ay: 0,
+      braking: false,
+      contact: 0,
+      stuckTimer: 0,
+      reverseTimer: 0,
+      reverseCooldown: 0,
+      deadlockTimer: 0,
+      repositionCooldown: 0,
+      suspension: new Suspension(this.policeSpec, this.race),
+      damage: damageState(),
+      surface: {},
+      prev: { x: 0, y: 0, z: 0, yaw: 0, hidden: true },
+    }
+  }
+  resetPolice() {
+    const cop = this.police
+    if (!cop) return
+    cop.active = false
+    cop.hidden = true
+    cop.visible = false
+    cop.crashes = 0
+    cop.lastCrashTime = -99
+    cop.lastRamTime = -99
+    cop.timer = 0
+    cop.heat = 0
+    cop.evadedTimer = 0
+    cop.lightsPhase = 0
+    cop.sirenMode = 'off'
+    cop.dist = Infinity
+    cop.closingSpeed = 0
+    cop.speed = cop.side = cop.turn = cop.steer = cop.shift = 0
+    cop.throttle = cop.pedal = cop.ax = cop.ay = cop.contact = 0
+    cop.stuckTimer = cop.reverseTimer = cop.reverseCooldown = cop.deadlockTimer = cop.repositionCooldown = 0
+    cop.gear = 1
+    cop.rpm = this.policeSpec.idle
+    cop.braking = false
+    cop.suspension.reset()
+    cop.damage = damageState()
+    cop.prev = { x: cop.x, y: cop.y || 0, z: cop.z, yaw: cop.yaw, hidden: true }
+  }
+  findPoliceSpawnPose() {
+    const p = this.p
+    if (this.race) {
+      const ref = this.road.nearest(p.x, p.z)
+      const pt = this.road.at(ref.s - 42, clamp(ref.offset, -5.5, 5.5))
+      return { x: pt.x, z: pt.z, yaw: pt.yaw }
+    }
+    const city = this.city
+    const isClear = (x, z) => {
+      let hit = false
+      for (const end of [-1.4, 0, 1.4]) {
+        city.wall(x + end, z, () => (hit = true))
+        city.wall(x, z + end, () => (hit = true))
+      }
+      return !hit
+    }
+    if (city.outside(p.x, p.z)) {
+      const ref = city.region.nearest(p.x, p.z)
+      const dir = cos(ref.yaw - p.yaw) >= 0 ? 1 : -1
+      const sSpawn = clamp(ref.s - dir * 44, 6, city.region.length - 6)
+      const pt = city.region.at(sSpawn, clamp(ref.offset, -5, 5))
+      return { x: pt.x, z: pt.z, yaw: dir > 0 ? pt.yaw : pt.yaw + Math.PI }
+    }
+    if (city.bypass(p.x, p.z)) {
+      const ref = city.nearest(p.x, p.z)
+      const dir = cos(ref.yaw - p.yaw) >= 0 ? 1 : -1
+      const sSpawn = clamp(ref.s - dir * 42, 6, city.length - 6)
+      const pt = city.at(sSpawn, clamp(ref.offset, -5, 5))
+      return { x: pt.x, z: pt.z, yaw: dir > 0 ? pt.yaw : pt.yaw + Math.PI }
+    }
+    // Inside city grid: spawn along the player's current avenue/street ~38-48 m away.
+    const loc = city.local(p.x, p.z)
+    const ix = clamp(Math.round(loc.x / city.sx), -3, 3)
+    const iz = clamp(Math.round(loc.z / city.sz), -3, 3)
+    const onCol = abs(loc.x - ix * city.sx) <= abs(loc.z - iz * city.sz)
+    const candidates = []
+    for (const dist of [42, -42, 32, -32, 54, -54]) {
+      if (onCol) {
+        const z = clamp(loc.z + dist * (cos(p.yaw) >= 0 ? 1 : -1), -city.Z + 6, city.Z - 6)
+        candidates.push([ix * city.sx, z])
+      } else {
+        const x = clamp(loc.x - dist * (sin(p.yaw) >= 0 ? 1 : -1), -city.X + 6, city.X - 6)
+        candidates.push([x, iz * city.sz])
+      }
+    }
+    candidates.push([ix * city.sx, iz * city.sz])
+    for (const [lx, lz] of candidates) {
+      const w = city.world(lx, lz)
+      if (hypot(w.x - p.x, w.z - p.z) >= 18 && isClear(w.x, w.z)) {
+        return { x: w.x, z: w.z, yaw: atan2(p.x - w.x, w.z - p.z) }
+      }
+    }
+    const fallback = city.world(ix * city.sx, iz * city.sz)
+    return { x: fallback.x, z: fallback.z, yaw: atan2(p.x - fallback.x, fallback.z - p.z) }
+  }
+  spawnPolice(duration = POLICE_PURSUIT_SECONDS) {
+    const cop = this.police
+    const pose = this.findPoliceSpawnPose()
+    cop.x = pose.x
+    cop.z = pose.z
+    cop.yaw = pose.yaw
+    cop.speed = this.race ? 34 : 19
+    cop.side = cop.turn = cop.steer = cop.shift = 0
+    cop.gear = this.race ? 3 : 2
+    cop.rpm = this.policeSpec.idle + 1800
+    cop.throttle = 0.6
+    cop.pedal = cop.ax = cop.ay = cop.contact = 0
+    cop.stuckTimer = cop.reverseTimer = cop.deadlockTimer = 0
+    cop.repositionCooldown = 3
+    cop.active = true
+    cop.hidden = false
+    cop.timer = duration
+    cop.evadedTimer = 0
+    cop.heat = Math.max(1, cop.heat)
+    cop.suspension.reset()
+    cop.damage = damageState()
+    const copMile = this.city?.outside(cop.x, cop.z) ? this.city.region.nearest(cop.x, cop.z) : null
+    roadPose(cop, cop, this.race, copMile)
+    cop.dist = hypot(this.p.x - cop.x, this.p.z - cop.z)
+    cop.prev = { x: cop.x, y: cop.y || 0, z: cop.z, yaw: cop.yaw, hidden: false }
   }
   gear(delta) {
     const { p, spec } = this,
@@ -824,6 +1024,7 @@ export class Simulation {
     this._nearCache = null
     this.travel += hypot(speed, v) * dt
     this.others(dt)
+    this.stepPolice(dt)
     this.atWall = false
     this.boundaries()
     this.locate()
@@ -1092,6 +1293,231 @@ export class Simulation {
     }
     if (c.progress >= LAPS * len && !c.finish) c.finish = this.time
   }
+  policeWall(cop, nx, nz, depth) {
+    cop.x += nx * depth
+    cop.z += nz * depth
+    const f = nx * sin(cop.yaw) - nz * cos(cop.yaw),
+      r = nx * cos(cop.yaw) + nz * sin(cop.yaw)
+    const closing = -(cop.speed * f + cop.side * r)
+    if (closing <= 0) return
+    const tangent = cop.speed * r - cop.side * f
+    const slide = Math.sign(tangent) * Math.max(0, abs(tangent) - 0.29 * closing)
+    cop.speed = r * slide
+    cop.side = -f * slide
+    cop.turn *= clamp(1 - closing * 0.09, 0.2, 0.98)
+  }
+  stepPolice(dt, policyOverride = null) {
+    const cop = this.police
+    if (!cop) return
+    if (cop.evadedTimer > 0) cop.evadedTimer = Math.max(0, cop.evadedTimer - dt)
+    if (!cop.active) {
+      cop.hidden = true
+      cop.sirenMode = 'off'
+      cop.dist = Infinity
+      cop.closingSpeed = 0
+      return
+    }
+    cop.timer = Math.max(0, cop.timer - dt)
+    if (cop.timer <= 0) {
+      cop.active = false
+      cop.hidden = true
+      cop.visible = false
+      cop.crashes = 0
+      cop.heat = 0
+      cop.sirenMode = 'off'
+      cop.evadedTimer = 3.5
+      this.cue?.('evaded')
+      return
+    }
+    cop.hidden = false
+    cop.lightsPhase += dt
+    cop.contact = Math.max(0, (cop.contact || 0) - dt)
+    cop.repositionCooldown = Math.max(0, (cop.repositionCooldown || 0) - dt)
+
+    const { mass, wheelbase: L, idle, red, caps, power, drag, grip } = this.policeSpec
+    const ease = (from, to, k) => from + (to - from) * -Math.expm1(-dt * k)
+    const plan = computePursuitPlan(this, cop)
+    cop.dist = plan.distToPlayer
+    cop.closingSpeed = plan.closingSpeed
+    cop.sirenMode = plan.distToPlayer < 38 ? 'yelp' : 'wail'
+
+    // If player raced > 320 m away or police stayed wedged > 4.5 s, intercept ahead/behind cleanly.
+    if (cop.repositionCooldown <= 0 && (plan.distToPlayer > 320 || cop.deadlockTimer > 4.5)) {
+      const pose = this.findPoliceSpawnPose()
+      cop.x = pose.x
+      cop.z = pose.z
+      cop.yaw = pose.yaw
+      cop.speed = this.race ? 34 : 20
+      cop.side = cop.turn = cop.steer = 0
+      cop.stuckTimer = cop.reverseTimer = cop.deadlockTimer = 0
+      cop.repositionCooldown = 6
+      cop.prev = { x: cop.x, y: cop.y || 0, z: cop.z, yaw: cop.yaw, hidden: false }
+    }
+
+    let action
+    if (policyOverride) {
+      action = policyOverride(this, cop, plan)
+    } else if (cop._useExpert) {
+      action = expertPolicePolicy(this, cop, plan)
+    } else {
+      extractPoliceFeatures(this._policeFeatures, this, cop, plan)
+      action = inferPolicePolicy(this._policeFeatures) || expertPolicePolicy(this, cop, plan)
+    }
+
+    // Orientation-aware wall-pin unsticking and wrong-way reversal recovery (ignore when boxing in a stopped player).
+    cop.reverseCooldown = Math.max(0, (cop.reverseCooldown || 0) - dt)
+    const stuckNow = abs(cop.speed) < 2.2 && plan.distToPlayer > 8.5 && cop.reverseTimer <= 0
+    cop.stuckTimer = stuckNow ? cop.stuckTimer + dt : Math.max(0, cop.stuckTimer - dt * 2.5)
+    cop.deadlockTimer = stuckNow ? cop.deadlockTimer + dt : Math.max(0, cop.deadlockTimer - dt * 1.5)
+    if (cop.stuckTimer > 0.55 && cop.reverseTimer <= 0 && cop.reverseCooldown <= 0) {
+      cop.reverseTimer = 0.68
+      cop.reverseCooldown = 1.8
+      cop.stuckTimer = 0
+      // Gentle opposite lock while reversing pulls both bumpers away from the wall cleanly.
+      cop.reverseSteer =
+        plan.leftClear < 3.2
+          ? -0.52
+          : plan.rightClear < 3.2
+            ? 0.52
+            : -Math.sign(plan.headingErr || 1) * 0.72
+    }
+    let steerCmd = clamp(action.steer, -1, 1)
+    let gasCmd = clamp(action.gas, 0, 1)
+    let brakeCmd = clamp(action.brake, 0, 1)
+    let reversing = false
+    if (cop.reverseTimer > 0) {
+      cop.reverseTimer = Math.max(0, cop.reverseTimer - dt)
+      reversing = true
+      gasCmd = 0.88
+      brakeCmd = 0
+      steerCmd = cop.reverseSteer || -0.95
+    } else if (abs(plan.headingErr) > 2.2 && cop.speed < 8 && cop.reverseCooldown <= 0) {
+      // Suspect is directly behind on a narrow street: crisp J-turn back-out to swing nose around cleanly.
+      cop.reverseTimer = 0.75
+      cop.reverseCooldown = 2.2
+      cop.reverseSteer = -Math.sign(plan.headingErr || 1) * 0.95
+      reversing = true
+      gasCmd = 0.85
+      brakeCmd = 0
+      steerCmd = cop.reverseSteer
+    }
+
+    const u = cop.speed,
+      v = cop.side,
+      speed = abs(u),
+      kmh = speed * 3.6
+    cop.shift = Math.max(0, cop.shift - dt)
+    if (!reversing) {
+      if (kmh > caps[cop.gear - 1] * 0.95 && cop.gear < caps.length && !cop.shift) {
+        cop.gear++
+        cop.shift = this.race ? 0.06 : 0.14
+      } else if (cop.gear > 1 && kmh < caps[cop.gear - 2] * 0.76 && !cop.shift) {
+        cop.gear--
+        cop.shift = this.race ? 0.06 : 0.14
+      }
+    }
+    cop.throttle = ease(cop.throttle, gasCmd, gasCmd > 0.01 ? 14 : 26)
+    cop.pedal = ease(cop.pedal, brakeCmd, brakeCmd > 0.01 ? 20 : 30)
+    cop.braking = cop.pedal > 0.08
+    const limit = reversing ? 34 : caps[cop.gear - 1],
+      ratio = kmh / limit
+    const clutch = cop.shift ? 0 : 1
+    const rev = Math.max(idle, cop.throttle * red * 0.34, Math.min(1, ratio) * red)
+    cop.rpm = ease(cop.rpm, rev, cop.shift ? 21 : 13)
+
+    const down = this.race ? 0.0021 * speed ** 2 : 0
+    cop.suspension.integrate(dt, cop.ax, cop.ay, mass * down, 0)
+    const mu = grip * (1 - (this.city?.outside(cop.x, cop.z) && this.city.region.tunnel(this.city.region.nearest(cop.x, cop.z).s) ? 0 : this.climate.wet * 0.115))
+    const g = mu * (9.81 + down)
+    const maxLock = Math.min(0.62, (this.race ? 0.48 : 0.56) / (1 + (speed * speed) / (this.race ? 210 : 120)))
+    cop.steer = ease(cop.steer, clamp(steerCmd * maxLock, -0.62, 0.62), 20)
+
+    const engine = (((power / mass) * 3.6) / limit) * (0.91 + 0.28 * sin(Math.min(1, ratio) * Math.PI))
+    const requested = cop.throttle * clutch * (reversing ? -5.8 : engine) * clamp((1 - ratio) * 45, 0, 1)
+    const wheels = cop.suspension.wheels,
+      lock = Math.tan(cop.steer)
+    const rearLimit = ((wheels[2].grip + wheels[3].grip) * mu) / mass
+    const thrust = clamp(requested, -rearLimit, rearLimit)
+    const resistance = (drag * u * u) / mass + 0.14 + (0.33 + speed * 0.018) * (1 - cop.throttle)
+    const tire = (slip, cap, stiffness) =>
+      -cap * Math.tanh(stiffness * slip) * (1 - 0.16 * clamp((abs(slip) - 0.14) * 2, 0, 1))
+    let ax = -Math.sign(u) * Math.min(speed / dt, resistance),
+      ay = 0,
+      yawTorque = 0
+    const brakeRequest = Math.min(Math.max(0, speed / dt - resistance), g * Math.min(0.99, cop.pedal * 0.98))
+    for (const w of wheels) {
+      const front = !w.axle
+      const steer = front ? Math.atan(lock / Math.max(0.25, 1 - (w.x * lock) / L)) : 0
+      const vx = u - cop.turn * w.x
+      const slip = Math.atan((v - cop.turn * w.z) / Math.max(abs(vx), 3.5)) - steer * clamp(vx / 3.5, -1, 1)
+      const cap = (w.grip * mu) / mass
+      const bias = this.race ? 0.575 : 0.62
+      const braking = Math.min(cap, brakeRequest * (front ? bias : 1 - bias) * 0.5)
+      const drive = front || !rearLimit ? 0 : (thrust * cap) / rearLimit
+      let longitudinal = drive - Math.sign(u) * braking
+      let lateral = tire(slip, cap, front ? 10.8 : 11.6)
+      const total = hypot(longitudinal, lateral)
+      if (total > cap) {
+        longitudinal *= cap / total
+        lateral *= cap / total
+      }
+      const fx = longitudinal * cos(steer) - lateral * sin(steer)
+      const fy = lateral * cos(steer) + longitudinal * sin(steer)
+      ax += fx
+      ay += fy
+      yawTorque += -w.z * fy - w.x * fx
+      w.steer = steer
+      const rolling = vx * cos(steer) + (v - cop.turn * w.z) * sin(steer)
+      w.omega = rolling / 0.36
+      w.spin -= dt * w.omega
+    }
+    ax -= 9.81 * (cop.grade || 0)
+    const damp = this.race ? 1.85 : 1.58
+    cop.turn += dt * (yawTorque / (0.245 * L * L) - cop.turn * damp)
+    cop.turn = clamp(cop.turn, -2.7, 2.7)
+    const dYaw = cop.turn * dt,
+      forward = u + dt * ax,
+      lateral = v + dt * ay
+    cop.speed = cos(dYaw) * forward + sin(dYaw) * lateral
+    cop.side = cos(dYaw) * lateral - sin(dYaw) * forward
+    if (speed < 4) {
+      const k = (1 - speed / 4) * Math.min(dt * 24, 1)
+      cop.turn += ((u * Math.tan(cop.steer)) / L - cop.turn) * k
+      cop.side += (cop.turn * wheels[2].z - cop.side) * k
+    }
+    if (abs(cop.speed) < 0.025 && gasCmd <= 0.01) cop.speed = 0
+    cop.ax = ease(cop.ax, ax, 10)
+    cop.ay = ease(cop.ay, ay, 10)
+    if (reversing && abs(cop.speed) < 5) {
+      cop.yaw += dt * cop.steer * -1.4
+    }
+    cop.yaw += dYaw
+    cop.x += (sin(cop.yaw) * cop.speed + cos(cop.yaw) * cop.side) * dt
+    cop.z += (-cos(cop.yaw) * cop.speed + sin(cop.yaw) * cop.side) * dt
+
+    // Enforce strict road / track wall bounds so police never clips buildings or exits road.
+    if (this.race) {
+      const ref = this.road.nearest(cop.x, cop.z)
+      const edge = 13.74 - 0.96 * abs(cos(cop.yaw - ref.yaw)) - 2.66 * abs(sin(cop.yaw - ref.yaw))
+      if (abs(ref.offset) > edge) {
+        const sign = -Math.sign(ref.offset)
+        this.policeWall(cop, sign * cos(ref.yaw), sign * sin(ref.yaw), abs(ref.offset) - edge)
+      }
+    } else {
+      for (const end of [-1.33, 0, 1.33]) {
+        this.city.wall(cop.x + sin(cop.yaw) * end, cop.z - cos(cop.yaw) * end, (nx, nz, depth) =>
+          this.policeWall(cop, nx, nz, depth),
+        )
+      }
+    }
+    const copMile = this.city?.outside(cop.x, cop.z) ? this.city.region.nearest(cop.x, cop.z) : null
+    roadPose(cop, cop, this.race, copMile)
+
+    // Physical collision with the player car (exchanging real momentum cleanly).
+    const cdx = cop.x - this.p.x,
+      cdz = cop.z - this.p.z
+    if (cdx * cdx + cdz * cdz < 5.8 * 5.8) this.collide(cop)
+  }
   // A static wall absorbs closing velocity. Only tangential velocity survives, less scrape friction.
   wall(nx, nz, depth) {
     const p = this.p
@@ -1117,7 +1543,7 @@ export class Simulation {
     } else if (abs(slide) > 0.35) p.scrape = clamp(abs(slide) / 24, 0, 1)
     this.recordHit(closing, nx, nz, tangent)
   }
-  recordHit(amount, nx, nz, tangent, point) {
+  recordHit(amount, nx, nz, tangent, point, fromPolice = false) {
     if (amount < 1.2) return
     const contact = impactAt(this.p, this.race, amount, nx, nz, tangent, point)
     // Debounce continuous contact, not unrelated hits or a stronger follow-up.
@@ -1130,6 +1556,29 @@ export class Simulation {
       this.lastHit = { ...contact, time: this.time }
       accumulate(this.p.damage, contact)
       this.p.suspension.kick(contact)
+    }
+    // Count distinct player crashes (> 2 crashes = 3rd crash triggers 70 s police pursuit).
+    if (fromPolice && this.police) this.police.lastRamTime = this.time
+    if (
+      !fromPolice &&
+      this.police &&
+      !this.policeDisabled &&
+      amount >= 2.6 &&
+      this.time - this.police.lastCrashTime > 0.75 &&
+      this.time - (this.police.lastRamTime ?? -99) > 2.5
+    ) {
+      this.police.lastCrashTime = this.time
+      this.police.crashes++
+      if (this.police.crashes > POLICE_CRASH_THRESHOLD) {
+        if (!this.police.active) {
+          this.spawnPolice(POLICE_PURSUIT_SECONDS)
+          this.cue?.('police')
+        } else {
+          this.police.timer = Math.min(120, Math.max(this.police.timer + 15, POLICE_PURSUIT_SECONDS))
+          this.police.heat = Math.min(5, this.police.heat + 1)
+          this.cue?.('police')
+        }
+      }
     }
     if (amount <= this.impact) return
     this.impact = amount
@@ -1163,7 +1612,8 @@ export class Simulation {
         nz = gap < 0 ? -z : z
       }
     }
-    const smart = this.isSmartRival(c)
+    const smart = this.isSmartRival(c) || c === this.police
+    if (c === this.police && this.police) this.police.lastRamTime = this.time
     const f = nx * pf[0] + nz * pf[1],
       r = nz * pf[0] - nx * pf[1],
       other = nx * cf[0] + nz * cf[1],
@@ -1217,7 +1667,7 @@ export class Simulation {
     const tangent =
       (p.speed * pf[0] - p.side * pf[1] - previous * cf[0]) * tx +
       (p.speed * pf[1] + p.side * pf[0] - previous * cf[1]) * tz
-    this.recordHit(impulse, nx, nz, tangent, point)
+    this.recordHit(impulse, nx, nz, tangent, point, c === this.police)
     if (transferred > 1.85 && (c.lastDent === undefined || this.time - c.lastDent > 0.16)) {
       c.lastDent = this.time
       c.damage ??= damageState()

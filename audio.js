@@ -76,6 +76,37 @@ export class PowertrainAudio {
         } else filter.connect(this.master)
         this.noises[name] = { ...this.voice(noise, filter), filter }
       }
+      // Dual-harmonic Web Audio police siren synth (strictly silent unless police chase is active).
+      const sirenFilter = c.createBiquadFilter()
+      sirenFilter.type = 'bandpass'
+      sirenFilter.frequency.value = 1150
+      sirenFilter.Q.value = 1.6
+      const sirenGain = c.createGain()
+      sirenGain.gain.value = 0
+      let sirenOut = sirenFilter
+      let sirenPan = null
+      if (c.createStereoPanner) {
+        sirenPan = c.createStereoPanner()
+        sirenFilter.connect(sirenPan)
+        sirenOut = sirenPan
+      }
+      sirenOut.connect(sirenGain)
+      sirenGain.connect(this.master)
+      const osc1 = c.createOscillator()
+      osc1.type = 'sawtooth'
+      osc1.frequency.value = 720
+      const osc2 = c.createOscillator()
+      osc2.type = 'triangle'
+      osc2.frequency.value = 1440
+      const g1 = c.createGain()
+      g1.gain.value = 0.55
+      const g2 = c.createGain()
+      g2.gain.value = 0.28
+      osc1.connect(g1).connect(sirenFilter)
+      osc2.connect(g2).connect(sirenFilter)
+      osc1.start()
+      osc2.start()
+      this.siren = { osc1, osc2, filter: sirenFilter, gain: sirenGain, pan: sirenPan, phase: 0 }
     }
     this.ctx.resume().catch(() => {})
   }
@@ -127,7 +158,16 @@ export class PowertrainAudio {
   cue(kind) {
     if (!this.ctx) return
     const ctx = this.ctx
-    const tones = kind === 'finish' ? [523, 659, 784, 1046] : kind === 'gate' ? [659, 988] : [784, 1046]
+    const tones =
+      kind === 'police'
+        ? [880, 1175, 880]
+        : kind === 'evaded'
+          ? [587, 784, 1046]
+          : kind === 'finish'
+            ? [523, 659, 784, 1046]
+            : kind === 'gate'
+              ? [659, 988]
+              : [784, 1046]
     tones.forEach((hz, i) => {
       const t = ctx.currentTime + i * 0.068
       const tone = ctx.createOscillator(),
@@ -222,5 +262,34 @@ export class PowertrainAudio {
     set(scrape.level.gain, p.scrape * 0.58)
     set(boost.level.gain, race ? 0 : load * norm ** 2 * 0.058, 0.1)
     set(boost.filter.frequency, 2600 + norm * 4400, 0.12)
+
+    // Police siren audio: strictly active only during an active pursuit, with distance & Doppler shift.
+    if (this.siren) {
+      const cop = sim.police
+      if (enabled && cop && cop.active && !cop.hidden) {
+        const dx = cop.x - p.x,
+          dz = cop.z - p.z
+        const dist = Math.hypot(dx, dz)
+        const atten = 1 / (1 + Math.pow(dist / 36, 1.55))
+        const cabinAtten = inside && !race ? 0.62 : 1
+        const targetVol = clamp(0.24 * atten * cabinAtten, 0.025, 0.28)
+        const doppler = 1 + clamp((cop.closingSpeed || 0) / 340, -0.14, 0.14)
+        // Automatic Wail (far) <-> Yelp (close < 38 m) modulation
+        const yelp = cop.sirenMode === 'yelp'
+        const rate = yelp ? 1.85 : 0.34
+        const sweep = 0.5 - 0.5 * Math.cos(sim.time * rate * Math.PI * 2)
+        const baseHz = (yelp ? 700 + 920 * sweep : 620 + 860 * sweep) * doppler
+        set(this.siren.osc1.frequency, baseHz, 0.022)
+        set(this.siren.osc2.frequency, baseHz * 1.5, 0.022)
+        set(this.siren.filter.frequency, clamp(baseHz * 1.35, 700, 2600), 0.03)
+        set(this.siren.gain.gain, targetVol, 0.04)
+        if (this.siren.pan) {
+          const stereo = clamp((dx * Math.cos(p.yaw) + dz * Math.sin(p.yaw)) / 12, -1, 1)
+          set(this.siren.pan.pan, stereo, 0.04)
+        }
+      } else {
+        set(this.siren.gain.gain, 0, 0.04)
+      }
+    }
   }
 }

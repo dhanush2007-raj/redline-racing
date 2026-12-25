@@ -55,7 +55,7 @@ export function contactShadows(sim, scene) {
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -2,
     }),
-    sim.cars.length + 1,
+    sim.cars.length + 2,
   )
   shadows.frustumCulled = false
   shadows.renderOrder = -1
@@ -73,6 +73,8 @@ export function contactShadows(sim, scene) {
     add(p)
     for (const c of sim.cars)
       if (!c.hidden && c.visible && c.surface) add(c.surface)
+    if (sim.police && sim.police.active && !sim.police.hidden && sim.police.visible && sim.police.surface)
+      add(sim.police.surface)
     shadows.instanceMatrix.needsUpdate = true
   }
 }

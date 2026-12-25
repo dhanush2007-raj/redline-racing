@@ -16,6 +16,7 @@ import {
   DEFAULT_RIVAL_STRENGTH,
   DEFAULT_RIVAL_COMP,
   DEFAULT_SMART_RIVAL,
+  POLICE_CRASH_THRESHOLD,
 } from './simulation.js'
 const $ = (id) => document.getElementById(id)
 const paths = {
@@ -77,6 +78,7 @@ let settings = {
   rivalStrength: DEFAULT_RIVAL_STRENGTH,
   rivalComp: DEFAULT_RIVAL_COMP,
   smartRival: DEFAULT_SMART_RIVAL,
+  gyroMap: true,
   roadMotion: 100,
   daytime: 'auto',
   weather: 'auto',
@@ -130,6 +132,7 @@ let selected = 0,
   heldCodes = Object.fromEntries(Object.keys(defaults).map((k) => [k, new Set()])),
   prevPadButtons = [],
   gpSteerActive = false,
+  deviceGyro = { gamma: 0, beta: 0, alpha: null, active: false },
   pads = {},
   busy = false
 const panel = $('panel'),
@@ -196,6 +199,35 @@ function select(index) {
   $('model').textContent = t.model
   Array.from($('cards').children).forEach((c, i) => c.setAttribute('aria-pressed', i === selected))
   updateSteerAngleOutput()
+}
+if ($('gyroMode')) {
+  const syncGyroBtn = () => {
+    $('gyroMode').setAttribute('aria-pressed', String(!!settings.gyroMap))
+  }
+  syncGyroBtn()
+  $('gyroMode').onclick = () => {
+    settings.gyroMap = !settings.gyroMap
+    syncGyroBtn()
+    save()
+    // Request physical gyroscope permission on iOS Safari when user toggles GYRO on.
+    if (settings.gyroMap && typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+      DeviceOrientationEvent.requestPermission().catch(() => {})
+    }
+  }
+}
+if (typeof window !== 'undefined' && 'DeviceOrientationEvent' in window) {
+  window.addEventListener(
+    'deviceorientation',
+    (e) => {
+      if (typeof e.gamma === 'number' && Number.isFinite(e.gamma)) {
+        deviceGyro.gamma = clamp(e.gamma, -45, 45)
+        deviceGyro.active = true
+      }
+      if (typeof e.beta === 'number' && Number.isFinite(e.beta)) deviceGyro.beta = clamp(e.beta, -45, 45)
+      if (typeof e.alpha === 'number' && Number.isFinite(e.alpha)) deviceGyro.alpha = e.alpha
+    },
+    { passive: true },
+  )
 }
 select(0)
 $('prev').onclick = () => select(selected - 1)
@@ -534,7 +566,15 @@ async function launch() {
     }
     sim.cue = (kind) => {
       if (settings.audio) audio.cue(kind)
-      if (kind !== 'bank') buzz(kind === 'gate' ? 22 : 90)
+      if (kind === 'police') buzz(120)
+      else if (kind !== 'bank') buzz(kind === 'gate' ? 22 : 90)
+    }
+    if ($('policePhoto')) {
+      $('policePhoto').src = sim.track.id === 'tokyo' ? 'assets/police-tokyo.webp' : 'assets/police-us.webp'
+      $('policePhoto').alt =
+        sim.track.id === 'tokyo'
+          ? 'Tokyo Metropolitan Police patrol car'
+          : 'Black-and-white police interceptor cruiser'
     }
     sim.hit = (m, contact) => {
       buzz(Math.min(180, 30 + m * 4))
@@ -616,6 +656,44 @@ function hud() {
     warning.append(repair)
     $('info').append(warning)
   }
+  const cop = sim.police
+  if (cop && !cop.active && cop.crashes > 0) {
+    const warn = document.createElement('div')
+    warn.className = 'police-warn'
+    warn.textContent =
+      cop.crashes >= POLICE_CRASH_THRESHOLD
+        ? 'POLICE WARNING · ' + cop.crashes + ' CRASHES (NEXT TRIGGERS CHASE)'
+        : 'CRASHES: ' + cop.crashes + ' / ' + (POLICE_CRASH_THRESHOLD + 1)
+    $('info').append(warn)
+  }
+  const policeHud = $('policeHud')
+  if (policeHud && cop) {
+    const showChase = cop.active
+    const showEvaded = !cop.active && cop.evadedTimer > 0
+    policeHud.hidden = !showChase && !showEvaded
+    policeHud.classList.toggle('evaded', showEvaded)
+    policeHud.dataset.policeActive = String(showChase)
+    policeHud.dataset.crashes = String(cop.crashes)
+    policeHud.dataset.timer = String(Math.ceil(cop.timer))
+    if (showChase) {
+      $('policeTitle').textContent = 'POLICE PURSUIT'
+      $('policeTimer').textContent = Math.ceil(cop.timer) + 's'
+      $('policeDist').textContent = Math.round(cop.dist) + ' m'
+      $('policeHeat').textContent = 'HEAT ' + cop.heat
+      $('policeSiren').textContent =
+        (cop.sirenMode === 'yelp' ? 'SIREN YELP · CLOSE!' : 'SIREN WAIL · PURSUING') +
+        ' · ' +
+        cop.crashes +
+        ' HITS'
+    } else if (showEvaded) {
+      $('policeTitle').textContent = 'POLICE EVADED'
+      $('policeTimer').textContent = 'CLEAR'
+      $('policeDist').textContent = ''
+      $('policeHeat').textContent = 'SAFE'
+      $('policeSiren').textContent = 'PURSUIT ENDED · DRIVE CLEAN'
+    }
+  }
+  $('navWrap')?.classList.toggle('pursuit', !!(cop && cop.active))
   $('meter').hidden = view.cameraMode === 3 && innerWidth > 720
   $('speed').textContent = Math.round(Math.hypot(p.speed, p.side) * 3.6)
   $('gear').textContent = p.reverse ? 'R' : p.gear
@@ -670,10 +748,31 @@ function hud() {
     }
   }
   const m = $('map').getContext('2d')
+  const gyroOn = !!settings.gyroMap
+  // Yaw = 0 faces North (-Z), +pi/2 faces East (+X), pi faces South (+Z), -pi/2 faces West (-X).
+  // To align the forward road UP (-Y) in Heading-Up/Gyro mode, rotate the map by -p.yaw!
+  const headingDeg = (((p.yaw * 180) / Math.PI) % 360 + 360) % 360
+  const cardinals = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']
+  const cardinal = cardinals[Math.round(headingDeg / 45) % 8]
+  if ($('gyroHeading')) {
+    $('gyroHeading').textContent = String(Math.round(headingDeg)).padStart(3, '0') + '° ' + cardinal
+  }
+  if ($('map')) {
+    $('map').dataset.gyroMode = gyroOn ? 'heading-up' : 'north-up'
+    $('map').dataset.headingDeg = String(Math.round(headingDeg))
+  }
+  const mapRot = gyroOn ? -p.yaw : 0
+
   m.clearRect(0, 0, 400, 400)
   m.save()
+  // Clip roads & markers cleanly inside the compass bezel
+  m.beginPath()
+  m.arc(200, 200, 162, 0, Math.PI * 2)
+  m.clip()
+
+  m.save()
   m.translate(200, 200)
-  m.rotate(p.yaw)
+  m.rotate(mapRot)
   m.scale(1.18, 1.18)
   m.translate(-p.x, -p.z)
   // Cache the static geometry. Only the map transform and live markers move.
@@ -729,7 +828,7 @@ function hud() {
     const isSmart = !!(c.ml && sim.smartRival)
     m.fillStyle = isSmart ? '#1cf2ff' : race || c.rival != null ? '#ff5442' : 'white'
     m.beginPath()
-    m.arc(c.x, c.z, isSmart ? 7.5 : race ? 6 : 4, 0, 7)
+    m.arc(c.x, c.z, isSmart ? 7.5 : race ? 6 : 4, 0, Math.PI * 2)
     m.fill()
     if (isSmart) {
       m.strokeStyle = '#ffffff'
@@ -737,18 +836,134 @@ function hud() {
       m.stroke()
     }
   }
+  // Draw live flashing red/blue police cruiser marker on the map
+  if (cop && cop.active && !cop.hidden) {
+    const redPhase = ((cop.lightsPhase || time) * 2.4) % 1 < 0.5
+    m.fillStyle = redPhase ? '#ff1e2d' : '#1780ff'
+    m.beginPath()
+    m.arc(cop.x, cop.z, 10.5, 0, Math.PI * 2)
+    m.fill()
+    m.strokeStyle = '#ffffff'
+    m.lineWidth = 2.6
+    m.stroke()
+    m.strokeStyle = redPhase ? 'rgba(255,30,45,0.55)' : 'rgba(23,128,255,0.55)'
+    m.lineWidth = 4
+    m.beginPath()
+    m.arc(cop.x, cop.z, 16, 0, Math.PI * 2)
+    m.stroke()
+  }
   m.restore()
+  m.restore()
+
+  // --- OUTER GYRO COMPASS RING (360° ticks + cardinal N/E/S/W rotated by mapRot) ---
+  m.save()
+  m.translate(200, 200)
+  m.strokeStyle = 'rgba(134, 239, 255, 0.25)'
+  m.lineWidth = 2
   m.beginPath()
-  m.moveTo(200, 177)
-  m.lineTo(215, 219)
-  m.lineTo(200, 212)
-  m.lineTo(185, 219)
+  m.arc(0, 0, 164, 0, Math.PI * 2)
+  m.stroke()
+
+  // Live Gyro attitude / lateral-G horizon arc (responds to car roll, lateral G, and device gyro)
+  const gyroTilt = clamp(
+    (p.suspension?.roll || 0) * 1.8 - (p.ay || 0) * 0.014 + (deviceGyro.active ? (deviceGyro.gamma * Math.PI) / 180 * 0.35 : 0),
+    -0.55,
+    0.55,
+  )
+  m.save()
+  m.rotate(gyroTilt)
+  m.strokeStyle = 'rgba(192, 255, 35, 0.5)'
+  m.lineWidth = 3
+  m.beginPath()
+  m.arc(0, 0, 152, -Math.PI * 0.16, Math.PI * 0.16)
+  m.stroke()
+  m.beginPath()
+  m.arc(0, 0, 152, Math.PI - Math.PI * 0.16, Math.PI + Math.PI * 0.16)
+  m.stroke()
+  m.restore()
+
+  // Compass ticks and N/E/S/W labels aligned to world North (-Z)
+  for (let deg = 0; deg < 360; deg += 15) {
+    const a = mapRot + (deg * Math.PI) / 180 - Math.PI / 2
+    const major = deg % 90 === 0
+    const mid = deg % 45 === 0
+    const r0 = major ? 166 : mid ? 170 : 174
+    const r1 = 180
+    m.strokeStyle = deg === 0 ? '#ff4757' : major ? '#ffffffcc' : '#8da5c470'
+    m.lineWidth = major ? 3 : 1.6
+    m.beginPath()
+    m.moveTo(Math.cos(a) * r0, Math.sin(a) * r0)
+    m.lineTo(Math.cos(a) * r1, Math.sin(a) * r1)
+    m.stroke()
+  }
+  const labels = [
+    [0, 'N', '#ff4757'],
+    [90, 'E', '#e6f0ff'],
+    [180, 'S', '#e6f0ff'],
+    [270, 'W', '#e6f0ff'],
+  ]
+  m.font = '800 18px Barlow, system-ui, sans-serif'
+  m.textAlign = 'center'
+  m.textBaseline = 'middle'
+  for (const [deg, text, col] of labels) {
+    const a = mapRot + (deg * Math.PI) / 180 - Math.PI / 2
+    m.fillStyle = col
+    m.fillText(text, Math.cos(a) * 188, Math.sin(a) * 188)
+  }
+
+  // Edge directional beacon on compass ring when police cruiser is outside visible map radius
+  if (cop && cop.active && !cop.hidden) {
+    const dx = (cop.x - p.x) * 1.18,
+      dz = (cop.z - p.z) * 1.18
+    if (Math.hypot(dx, dz) > 142) {
+      const worldAng = Math.atan2(dx, -dz)
+      const relAng = worldAng + mapRot - Math.PI / 2
+      const redPhase = ((cop.lightsPhase || time) * 2.4) % 1 < 0.5
+      m.save()
+      m.rotate(relAng + Math.PI / 2)
+      m.fillStyle = redPhase ? '#ff1e2d' : '#1780ff'
+      m.strokeStyle = '#ffffff'
+      m.lineWidth = 2
+      m.beginPath()
+      m.moveTo(0, -162)
+      m.lineTo(10, -144)
+      m.lineTo(-10, -144)
+      m.closePath()
+      m.fill()
+      m.stroke()
+      m.restore()
+    }
+  }
+
+  // Corrected player navigator arrow: points UP in Gyro Heading-Up mode, rotates by +p.yaw in North-Up mode.
+  const arrowRot = gyroOn ? 0 : p.yaw
+  // Velocity / drift direction needle when sliding sideways
+  const totalSpeed = Math.hypot(p.speed, p.side)
+  if (totalSpeed > 3) {
+    const slipAng = Math.atan2(p.side, Math.max(2, Math.abs(p.speed))) * (p.speed < 0 ? -1 : 1)
+    m.save()
+    m.rotate(arrowRot + slipAng)
+    m.strokeStyle = 'rgba(134, 239, 255, 0.85)'
+    m.lineWidth = 3
+    m.beginPath()
+    m.moveTo(0, -18)
+    m.lineTo(0, -34)
+    m.stroke()
+    m.restore()
+  }
+  m.rotate(arrowRot)
+  m.beginPath()
+  m.moveTo(0, -24)
+  m.lineTo(15, 19)
+  m.lineTo(0, 11)
+  m.lineTo(-15, 19)
   m.closePath()
   m.strokeStyle = '#050812'
   m.lineWidth = 4
   m.stroke()
   m.fillStyle = '#c0ff23'
   m.fill()
+  m.restore()
 }
 const records = {}
 try {

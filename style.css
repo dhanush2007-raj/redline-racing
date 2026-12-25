@@ -475,7 +475,8 @@ p {
 }
 #hud nav,
 #info,
-#map,
+#navWrap,
+#policeHud,
 #meter,
 #hint,
 #message,
@@ -501,13 +502,186 @@ p {
 #info b {
   color: var(--lime);
 }
-#map {
+#navWrap {
   left: 3vw;
   bottom: 5vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+#map {
   width: min(20vw, 26vh);
-  border: 1px solid #fff5;
+  aspect-ratio: 1;
+  border: 2px solid #ffffff52;
   border-radius: 50%;
-  background: #030710a8;
+  background: #030710bd;
+  box-shadow: 0 6px 24px #0008;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+#navWrap.pursuit #map {
+  border-color: #ff2b3d;
+  box-shadow: 0 0 18px #ff2b3d66, 0 0 28px #1a7eff55;
+}
+#navGyro {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #050a14cc;
+  border: 1px solid #ffffff30;
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  font-variant-numeric: tabular-nums;
+  pointer-events: auto;
+}
+#gyroHeading {
+  color: #e6f2ff;
+  min-width: 58px;
+  text-align: center;
+  font-weight: 700;
+}
+#gyroMode {
+  min-inline-size: 48px;
+  min-block-size: 26px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid #ffffff40;
+  background: #ffffff14;
+  color: #cfd9e8;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+}
+#gyroMode[aria-pressed='true'] {
+  background: var(--lime);
+  border-color: var(--lime);
+  color: #070b12;
+  text-shadow: none;
+}
+#gyroMode:focus-visible {
+  outline: 2px solid #86efff;
+  outline-offset: 2px;
+}
+#policeHud {
+  top: 4vh;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(360px, 86vw);
+  background: #070b16e8;
+  border: 1px solid #ffffff38;
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: 0 10px 30px #000a;
+  z-index: 2;
+}
+#policeHud .police-lights {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  height: 6px;
+}
+#policeHud .light-red {
+  background: #ff1e2d;
+  opacity: 1;
+}
+#policeHud .light-blue {
+  background: #1780ff;
+  opacity: 0.25;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #policeHud .light-red {
+    animation: policeFlashRed 0.85s ease-in-out infinite;
+  }
+  #policeHud .light-blue {
+    animation: policeFlashBlue 0.85s ease-in-out infinite;
+  }
+}
+@keyframes policeFlashRed {
+  0%, 45% { opacity: 1; }
+  55%, 100% { opacity: 0.2; }
+}
+@keyframes policeFlashBlue {
+  0%, 45% { opacity: 0.2; }
+  55%, 100% { opacity: 1; }
+}
+#policeHud .police-body {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 8px 11px;
+}
+#policePhoto {
+  width: 96px;
+  height: 54px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid #ffffff38;
+  flex-shrink: 0;
+  background: #0d1422;
+}
+#policeHud .police-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+#policeTitle {
+  font: var(--display);
+  font-size: 18px;
+  letter-spacing: 0.08em;
+  color: #ff4757;
+}
+#policeHud .police-stats {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-variant-numeric: tabular-nums;
+}
+#policeTimer {
+  font: var(--display);
+  font-size: 24px;
+  color: #ffffff;
+}
+#policeDist {
+  font-size: 13px;
+  color: #86efff;
+  font-weight: 700;
+}
+#policeHeat {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #ff253a38;
+  border: 1px solid #ff475788;
+  color: #ff99a4;
+  font-size: 11px;
+  font-weight: 800;
+}
+#policeSiren {
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  color: #c2d4ea;
+  text-transform: uppercase;
+}
+#policeHud.evaded #policeTitle {
+  color: var(--lime);
+}
+#policeHud.evaded .light-red,
+#policeHud.evaded .light-blue {
+  animation: none;
+  background: var(--lime);
+  opacity: 0.85;
+}
+#info .police-warn {
+  border-top: 1px solid #ff475755;
+  margin-top: 0.35em;
+  padding-top: 0.35em;
+  font-size: 0.8em;
+  letter-spacing: 0.06em;
+  color: #ff6b7a;
 }
 #meter {
   bottom: 5vh;
@@ -603,12 +777,20 @@ p {
   #hint {
     display: none;
   }
-  #map,
+  #navWrap,
   #meter {
     bottom: 26vh;
   }
   #map {
     width: min(23vw, 26vh);
+  }
+  #policeHud {
+    top: 11vh;
+    width: min(320px, 88vw);
+  }
+  #policePhoto {
+    width: 72px;
+    height: 44px;
   }
   #meter {
     font-size: 17px;
@@ -699,7 +881,7 @@ p {
   .label {
     font-size: 11px;
   }
-  #map {
+  #navWrap {
     bottom: 18vh;
   }
   #meter {

@@ -2,6 +2,7 @@ import { elevation, roadPose } from './elevation.js'
 import { contactShadows } from './contact.js'
 import { bodyDamage } from './deformation.js'
 import { roadCar, opponents } from './garage.js'
+import { createPoliceCruiser } from './police-visual.js'
 import { Optics } from './optics.js'
 import * as T from './vendor/three.module.min.js'
 import { mergeGeometries } from './vendor/BufferGeometryUtils.js'
@@ -576,6 +577,7 @@ export class World {
     this.skids = tireEffects(scene, glow, rnd)
     this.contacts = contactShadows(sim, scene)
     this.cars = await traffic(sim, scene)
+    this.police = createPoliceCruiser(sim, scene, glow)
     this.leaves = leaves(sim, scene, rnd)
     this.optics = new Optics(scene, this.renderer, sim.track.night)
     this.snap = true
@@ -649,6 +651,7 @@ export class World {
     this.particles.update(dt)
     this.skids(p, dt, !sim.tunnel && sim.climate.wet > 0.18, this.snap)
     this.cars(rp, alpha)
+    this.police?.(rp, alpha)
     this.contacts(rp)
     this.leaves(rp, dt)
     this.player.update(rp, dt)
