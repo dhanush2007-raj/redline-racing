@@ -76,11 +76,12 @@ export class PowertrainAudio {
         } else filter.connect(this.master)
         this.noises[name] = { ...this.voice(noise, filter), filter }
       }
-      // Dual-harmonic Web Audio police siren synth (strictly silent unless police chase is active).
+      // Upgraded multi-unit Web Audio emergency siren + police air-horn synth
+      // (strictly silent unless at least one free-roam police cruiser is actively chasing).
       const sirenFilter = c.createBiquadFilter()
       sirenFilter.type = 'bandpass'
-      sirenFilter.frequency.value = 1150
-      sirenFilter.Q.value = 1.6
+      sirenFilter.frequency.value = 1120
+      sirenFilter.Q.value = 1.9
       const sirenGain = c.createGain()
       sirenGain.gain.value = 0
       let sirenOut = sirenFilter
@@ -92,21 +93,49 @@ export class PowertrainAudio {
       }
       sirenOut.connect(sirenGain)
       sirenGain.connect(this.master)
+      // Feed slight street echo into the siren for realistic urban reflection
+      sirenGain.connect(this.echo)
       const osc1 = c.createOscillator()
       osc1.type = 'sawtooth'
-      osc1.frequency.value = 720
+      osc1.frequency.value = 700
       const osc2 = c.createOscillator()
       osc2.type = 'triangle'
-      osc2.frequency.value = 1440
+      osc2.frequency.value = 1400
+      // Second cruiser chorus layer when 2+ units surround the player
+      const osc3 = c.createOscillator()
+      osc3.type = 'sawtooth'
+      osc3.frequency.value = 760
       const g1 = c.createGain()
-      g1.gain.value = 0.55
+      g1.gain.value = 0.52
       const g2 = c.createGain()
       g2.gain.value = 0.28
+      const g3 = c.createGain()
+      g3.gain.value = 0
       osc1.connect(g1).connect(sirenFilter)
       osc2.connect(g2).connect(sirenFilter)
+      osc3.connect(g3).connect(sirenFilter)
+      // Dual-tone mechanical police air-horn for close surround bursts (< 18 m)
+      const hornFilter = c.createBiquadFilter()
+      hornFilter.type = 'bandpass'
+      hornFilter.frequency.value = 680
+      hornFilter.Q.value = 1.4
+      const hornGain = c.createGain()
+      hornGain.gain.value = 0
+      const hOsc1 = c.createOscillator()
+      hOsc1.type = 'sawtooth'
+      hOsc1.frequency.value = 392
+      const hOsc2 = c.createOscillator()
+      hOsc2.type = 'sawtooth'
+      hOsc2.frequency.value = 494
+      hOsc1.connect(hornFilter)
+      hOsc2.connect(hornFilter)
+      hornFilter.connect(hornGain).connect(this.master)
       osc1.start()
       osc2.start()
-      this.siren = { osc1, osc2, filter: sirenFilter, gain: sirenGain, pan: sirenPan, phase: 0 }
+      osc3.start()
+      hOsc1.start()
+      hOsc2.start()
+      this.siren = { osc1, osc2, osc3, g3, filter: sirenFilter, gain: sirenGain, pan: sirenPan, hornGain }
     }
     this.ctx.resume().catch(() => {})
   }
@@ -263,32 +292,59 @@ export class PowertrainAudio {
     set(boost.level.gain, race ? 0 : load * norm ** 2 * 0.058, 0.1)
     set(boost.filter.frequency, 2600 + norm * 4400, 0.12)
 
-    // Police siren audio: strictly active only during an active pursuit, with distance & Doppler shift.
+    // Multi-unit Police Siren Audio (strictly active ONLY during a Free Roam chase, silent otherwise).
     if (this.siren) {
-      const cop = sim.police
-      if (enabled && cop && cop.active && !cop.hidden) {
-        const dx = cop.x - p.x,
-          dz = cop.z - p.z
-        const dist = Math.hypot(dx, dz)
-        const atten = 1 / (1 + Math.pow(dist / 36, 1.55))
-        const cabinAtten = inside && !race ? 0.62 : 1
-        const targetVol = clamp(0.24 * atten * cabinAtten, 0.025, 0.28)
-        const doppler = 1 + clamp((cop.closingSpeed || 0) / 340, -0.14, 0.14)
-        // Automatic Wail (far) <-> Yelp (close < 38 m) modulation
-        const yelp = cop.sirenMode === 'yelp'
-        const rate = yelp ? 1.85 : 0.34
+      const fleet = !sim.race && sim.wanted?.stars > 0 ? sim.policeFleet || [] : []
+      let nearest = null,
+        bestDist = Infinity,
+        chasingCount = 0
+      for (let i = 0; i < fleet.length; i++) {
+        const c = fleet[i]
+        if (!c.chasing || c.hidden) continue
+        chasingCount++
+        const d = Math.hypot(c.x - p.x, c.z - p.z)
+        if (d < bestDist) {
+          bestDist = d
+          nearest = c
+        }
+      }
+      if (enabled && nearest && chasingCount > 0) {
+        const dx = nearest.x - p.x,
+          dz = nearest.z - p.z
+        const atten = 1 / (1 + Math.pow(bestDist / 40, 1.45))
+        const cabinAtten = inside ? 0.65 : 1
+        const multiBoost = 1 + Math.min(0.32, (chasingCount - 1) * 0.1)
+        const targetVol = clamp(0.26 * atten * cabinAtten * multiBoost, 0.025, 0.34)
+        const doppler = 1 + clamp((nearest.closingSpeed || 0) / 340, -0.14, 0.14)
+        const mode = nearest.sirenMode
+        const rate = mode === 'phaser' ? 3.8 : mode === 'yelp' ? 1.85 : 0.34
         const sweep = 0.5 - 0.5 * Math.cos(sim.time * rate * Math.PI * 2)
-        const baseHz = (yelp ? 700 + 920 * sweep : 620 + 860 * sweep) * doppler
-        set(this.siren.osc1.frequency, baseHz, 0.022)
-        set(this.siren.osc2.frequency, baseHz * 1.5, 0.022)
-        set(this.siren.filter.frequency, clamp(baseHz * 1.35, 700, 2600), 0.03)
+        const baseHz =
+          (mode === 'phaser'
+            ? 740 + 940 * sweep
+            : mode === 'yelp'
+              ? 640 + 940 * sweep
+              : 560 + 820 * sweep) * doppler
+        set(this.siren.osc1.frequency, baseHz, 0.02)
+        set(this.siren.osc2.frequency, baseHz * 1.5, 0.02)
+        // Detuned 2nd cruiser chorus sweep when 2+ cruisers surround the player
+        const chorusSweep = 0.5 - 0.5 * Math.cos(sim.time * 1.62 * Math.PI * 2 + 1.4)
+        set(this.siren.osc3.frequency, (620 + 880 * chorusSweep) * doppler, 0.025)
+        set(this.siren.g3.gain, chasingCount >= 2 ? 0.24 : 0, 0.08)
+        set(this.siren.filter.frequency, clamp(baseHz * 1.38, 680, 2700), 0.028)
         set(this.siren.gain.gain, targetVol, 0.04)
+        // Periodic police air-horn burst when a cruiser is right on your bumper (< 16 m)
+        const hornCycle = sim.time % 3.4
+        const hornOn = bestDist < 16 && (hornCycle < 0.28 || (hornCycle > 0.42 && hornCycle < 0.72))
+        set(this.siren.hornGain.gain, hornOn ? 0.16 * cabinAtten : 0, 0.02)
         if (this.siren.pan) {
           const stereo = clamp((dx * Math.cos(p.yaw) + dz * Math.sin(p.yaw)) / 12, -1, 1)
           set(this.siren.pan.pan, stereo, 0.04)
         }
       } else {
         set(this.siren.gain.gain, 0, 0.04)
+        set(this.siren.g3.gain, 0, 0.04)
+        set(this.siren.hornGain.gain, 0, 0.02)
       }
     }
   }

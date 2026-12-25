@@ -126,49 +126,68 @@ export function probeSideWalls(sim, cop) {
   return { leftClear, rightClear }
 }
 
-// High-level road-aware pursuit planner across city grids, bypass, mountain pass, and circuits.
-export function computePursuitPlan(sim, cop) {
+// High-level road-aware pursuit planner with multi-unit surround tactics (Free Roam city, bypass & mountain).
+// roleIdx: 0 = tail pursuer, 1 = front blocker, 2 = left flank pin, 3 = right flank pin, 4 = ahead intercept.
+export function computePursuitPlan(sim, cop, roleIdx = 0) {
   const p = sim.p
   const dxP = p.x - cop.x,
     dzP = p.z - cop.z
   const distToPlayer = hypot(dxP, dzP)
   const fx = sin(cop.yaw),
     fz = -cos(cop.yaw)
-  const pVx = sin(p.yaw) * p.speed + cos(p.yaw) * (p.side || 0)
-  const pVz = -cos(p.yaw) * p.speed + sin(p.yaw) * (p.side || 0)
+  const pFx = sin(p.yaw),
+    pFz = -cos(p.yaw)
+  const pRx = cos(p.yaw),
+    pRz = sin(p.yaw)
+  const pVx = pFx * p.speed + pRx * (p.side || 0)
+  const pVz = pFz * p.speed + pRz * (p.side || 0)
   const cVx = fx * cop.speed + cos(cop.yaw) * (cop.side || 0)
   const cVz = fz * cop.speed + sin(cop.yaw) * (cop.side || 0)
   const invD = 1 / max(1, distToPlayer)
   const closingSpeed = ((cVx - pVx) * dxP + (cVz - pVz) * dzP) * invD
 
-  let goalX = p.x,
-    goalZ = p.z,
+  // Compute tactical surround aim offset relative to player when closing within 65 m.
+  let roleFwd = 0,
+    roleLat = 0,
+    roleSpeedBoost = 0
+  if (distToPlayer < 65) {
+    if (roleIdx === 1) {
+      // Front blocker: race ahead of player and cut across to brake-check / box front.
+      roleFwd = 13 + clamp(abs(p.speed) * 0.35, 0, 12)
+      roleSpeedBoost = 8
+    } else if (roleIdx === 2) {
+      // Left flank pin: pull right alongside player's left door.
+      roleFwd = 1.5
+      roleLat = -2.45
+      roleSpeedBoost = 5
+    } else if (roleIdx === 3) {
+      // Right flank pin: pull right alongside player's right door.
+      roleFwd = 1.5
+      roleLat = 2.45
+      roleSpeedBoost = 5
+    } else if (roleIdx === 4) {
+      // Interceptor: aim well ahead along player velocity to cut off next turn.
+      roleFwd = 22 + clamp(abs(p.speed) * 0.5, 0, 18)
+      roleSpeedBoost = 9
+    }
+  }
+  const targetPlayerX = p.x + pFx * roleFwd + pRx * roleLat
+  const targetPlayerZ = p.z + pFz * roleFwd + pRz * roleLat
+
+  let goalX = targetPlayerX,
+    goalZ = targetPlayerZ,
     crossErr = 0,
     turnNear = 0,
     turnFar = 0,
-    speedCap = sim.race ? 78 : 50
+    speedCap = 46
 
   if (sim.race) {
-    const road = sim.road,
-      len = road.length,
-      half = len * 0.5
+    // Circuits do not run police chases; fallback safe stub if ever queried by tests.
+    const road = sim.road
     const cRef = road.nearest(cop.x, cop.z)
-    const pRef = road.nearest(p.x, p.z)
-    const ds = wrap(pRef.s - cRef.s + half, len) - half
-    const dir = ds < -45 ? -1 : 1
-    const look = dir > 0 ? clamp(11 + cop.speed * 0.44, 11, max(16, ds + 10)) : 22
-    // Use per-meter curvature scaled to normalized turn signal (matching city turns cleanly).
-    const kNear = wrapAngle(road.at(cRef.s + dir * 22).yaw - road.at(cRef.s + dir * 2).yaw) / 20
-    const kFar = wrapAngle(road.at(cRef.s + dir * 80).yaw - road.at(cRef.s + dir * 50).yaw) / 30
-    turnNear = clamp(kNear * 18, -1.6, 1.6) * dir
-    turnFar = clamp(kFar * 18, -1.6, 1.6) * dir
-    const targetOff =
-      abs(ds) < 48 ? clamp(pRef.offset, -7.2, 7.2) : clamp(Math.sign(kFar) * min(5.0, abs(kFar) * 260), -5.5, 5.5)
-    const pt = road.at(cRef.s + dir * look, targetOff)
+    const pt = road.at(cRef.s + 18, 0)
     goalX = pt.x
     goalZ = pt.z
-    crossErr = (targetOff - cRef.offset) * dir
-    speedCap = ds > 30 ? 80 : ds > 8 ? max(46, abs(p.speed) + 14) : max(28, abs(p.speed) + 4)
   } else {
     const city = sim.city
     const cOut = city.outside(cop.x, cop.z),
@@ -196,13 +215,15 @@ export function computePursuitPlan(sim, cop) {
     if (cOut && pOut) {
       const cRef = city.region.nearest(cop.x, cop.z)
       const pRef = city.region.nearest(p.x, p.z)
-      followSpline(city.region, cRef.s, pRef.s, abs(pRef.s - cRef.s) < 48 ? pRef.offset : 0)
-      speedCap = 54
+      const sAim = clamp(pRef.s + roleFwd * (cos(pRef.yaw - p.yaw) >= 0 ? 1 : -1), 4, city.region.length - 4)
+      followSpline(city.region, cRef.s, sAim, abs(pRef.s - cRef.s) < 48 ? pRef.offset + roleLat : 0)
+      speedCap = 54 + roleSpeedBoost * 0.4
     } else if (cByp && pByp) {
       const cRef = city.nearest(cop.x, cop.z)
       const pRef = city.nearest(p.x, p.z)
-      followSpline(city, cRef.s, pRef.s, abs(pRef.s - cRef.s) < 48 ? pRef.offset : 0)
-      speedCap = 52
+      const sAim = clamp(pRef.s + roleFwd * (cos(pRef.yaw - p.yaw) >= 0 ? 1 : -1), 4, city.length - 4)
+      followSpline(city, cRef.s, sAim, abs(pRef.s - cRef.s) < 48 ? pRef.offset + roleLat : 0)
+      speedCap = 52 + roleSpeedBoost * 0.4
     } else if (cOut && !pOut) {
       const cRef = city.region.nearest(cop.x, cop.z)
       const a0 = city.region.at(0),
@@ -220,7 +241,7 @@ export function computePursuitPlan(sim, cop) {
     } else {
       // Cop is inside the 7x7 city street grid.
       const cLoc = city.local(cop.x, cop.z)
-      let pLoc = city.local(p.x, p.z)
+      let pLoc = city.local(targetPlayerX, targetPlayerZ)
       if (pOut) {
         const pRef = city.region.nearest(p.x, p.z)
         pLoc = { x: -city.X, z: pRef.s < city.region.length * 0.5 ? -city.sz : city.sz }
@@ -228,6 +249,8 @@ export function computePursuitPlan(sim, cop) {
         const pRef = city.nearest(p.x, p.z)
         pLoc = { x: city.X, z: pRef.s < city.length * 0.5 ? -city.sz : city.sz }
       }
+      pLoc.x = clamp(pLoc.x, -city.X + 2, city.X - 2)
+      pLoc.z = clamp(pLoc.z, -city.Z + 2, city.Z - 2)
 
       const cIx = clamp(round(cLoc.x / city.sx), -3, 3)
       const cIz = clamp(round(cLoc.z / city.sz), -3, 3)
@@ -239,24 +262,23 @@ export function computePursuitPlan(sim, cop) {
       const sameRow = abs(cLoc.z - cIz * city.sz) < 9.2 && abs(pLoc.z - cIz * city.sz) < 9.2 && !pOut && !pByp
 
       if (sameCol || sameRow) {
-        // Direct corridor line-of-sight intercept: follow curved boulevard at short lookahead so chords never clip inner buildings!
         const leadT = clamp(distToPlayer / max(18, cop.speed + 12), 0.1, 0.7)
-        const predW = { x: p.x + pVx * leadT, z: p.z + pVz * leadT }
+        const predW = { x: targetPlayerX + pVx * leadT, z: targetPlayerZ + pVz * leadT }
         const predLoc = city.local(predW.x, predW.z)
-        const look = clamp(10 + cop.speed * 0.34, 10, max(10, distToPlayer))
+        const look = clamp(10 + cop.speed * 0.34, 10, max(10, distToPlayer + abs(roleFwd)))
         let tgtX = predLoc.x,
           tgtZ = predLoc.z
         if (sameCol) {
           const dz = predLoc.z - cLoc.z
           const stepZ = Math.sign(dz || -1) * min(abs(dz), look)
-          const off = distToPlayer < 16 ? clamp(predLoc.x - cIx * city.sx, -3.2, 3.2) : 0
+          const off = distToPlayer < 24 ? clamp(predLoc.x - cIx * city.sx, -5.2, 5.2) : 0
           tgtX = cIx * city.sx + off
           tgtZ = cLoc.z + stepZ
           crossErr = (tgtX - cLoc.x) * (dz < 0 ? 1 : -1)
         } else {
           const dx = predLoc.x - cLoc.x
           const stepX = Math.sign(dx || 1) * min(abs(dx), look)
-          const off = distToPlayer < 16 ? clamp(predLoc.z - cIz * city.sz, -3.2, 3.2) : 0
+          const off = distToPlayer < 24 ? clamp(predLoc.z - cIz * city.sz, -5.2, 5.2) : 0
           tgtX = cLoc.x + stepX
           tgtZ = cIz * city.sz + off
           crossErr = (tgtZ - cLoc.z) * (dx > 0 ? 1 : -1)
@@ -264,7 +286,6 @@ export function computePursuitPlan(sim, cop) {
         const wp = city.world(tgtX, tgtZ)
         goalX = wp.x
         goalZ = wp.z
-        // Check curved city boulevard bend ahead along corridor (Tokyo/Miami f(z), g(x) bends).
         const dirSign = sameCol ? Math.sign(predLoc.z - cLoc.z || -1) : Math.sign(predLoc.x - cLoc.x || 1)
         const p0 = city.world(sameCol ? cIx * city.sx : cLoc.x, sameRow ? cIz * city.sz : cLoc.z)
         const p1 = city.world(
@@ -280,13 +301,10 @@ export function computePursuitPlan(sim, cop) {
         turnNear = clamp((wrapAngle(y1 - cop.yaw) / 18) * 18, -1.5, 1.5)
         turnFar = clamp((wrapAngle(y2 - y1) / 24) * 18, -1.5, 1.5)
       } else {
-        // Navigate city block corners using shortest-path intersection routing.
-        // Pick the grid intersection node currently associated with the cop.
         const onVertical = dxCol <= dzRow
         let startIx = cIx,
           startIz = cIz
         if (onVertical && dzRow > 14) {
-          // Mid-street between two intersections: choose the closer end towards the player.
           const zLow = clamp(Math.floor(cLoc.z / city.sz), -3, 3)
           const zHigh = clamp(Math.ceil(cLoc.z / city.sz), -3, 3)
           const dLow = abs(pLoc.z - zLow * city.sz) + abs(cLoc.z - zLow * city.sz)
@@ -315,10 +333,8 @@ export function computePursuitPlan(sim, cop) {
         const look = clamp(10 + cop.speed * 0.3, 10, max(10, segLen))
         let lx = cLoc.x + (segDx / max(1, segLen)) * look
         let lz = cLoc.z + (segDz / max(1, segLen)) * look
-        // Keep strictly centered inside the active street corridor so we never clip a corner building (|dx|>9.2 && |dz|>9.2).
         if (abs(segDx) < 12) lx = wpIx * city.sx
         else if (abs(segDz) < 12) lz = wpIz * city.sz
-        // Brake early before a 90° intersection turn, and only swing into the next street inside the intersection box (segLen < 11 m).
         const nextIx = dStart < 20 ? hop.nextIx : hop.ix
         const nextIz = dStart < 20 ? hop.nextIz : hop.iz
         if (segLen < 52 && (nextIx !== wpIx || nextIz !== wpIz)) {
@@ -348,14 +364,26 @@ export function computePursuitPlan(sim, cop) {
         crossErr = onVertical ? cLoc.x - cIx * city.sx : cLoc.z - cIz * city.sz
       }
 
-      // Dynamic pursuit speed cap: crisp Tokyo/Miami city speeds with controlled cornering.
-      speedCap = distToPlayer > 65 ? 36 : distToPlayer > 22 ? min(32, max(24, abs(p.speed) + 7)) : min(28, max(18, abs(p.speed) + 4))
+      // Dynamic pursuit speed cap: front/flank units sprint faster to surround & box the player in!
+      speedCap =
+        distToPlayer > 65
+          ? 38 + roleSpeedBoost * 0.5
+          : distToPlayer > 22
+            ? min(38, max(24, abs(p.speed) + 7 + roleSpeedBoost * 0.5))
+            : min(32, max(16, abs(p.speed) + 4 + roleSpeedBoost * 0.4))
+      // Front blocker brake-checks once directly ahead of the player to force a stop!
+      if (roleIdx === 1 && distToPlayer < 16) {
+        const pAhead = (cop.x - p.x) * pFx + (cop.z - p.z) * pFz
+        if (pAhead > 4 && pAhead < 14 && abs((cop.x - p.x) * pRx + (cop.z - p.z) * pRz) < 3.4) {
+          speedCap = min(speedCap, max(3, abs(p.speed) * 0.55))
+        }
+      }
       if (abs(turnFar) > 0.35) speedCap = min(speedCap, 16.5)
       if (abs(turnNear) > 0.32) speedCap = min(speedCap, 13.5)
     }
   }
 
-  // Dodge traffic cars slightly ahead in the police car's lane.
+  // Dodge civilian traffic cars ahead in lane.
   let trafficPenalty = 0
   if (!sim.race) {
     const rx = cos(cop.yaw),
@@ -388,6 +416,98 @@ export function computePursuitPlan(sim, cop) {
     crossErr,
     distToPlayer,
     closingSpeed,
+    turnNear,
+    turnFar,
+    leftClear,
+    rightClear,
+    speedCap,
+    trafficPenalty,
+  }
+}
+
+// Calm city patrol planner: drives real physics smoothly along city block loops obeying traffic.
+export function computePatrolPlan(sim, cop) {
+  const city = sim.city
+  const cLoc = city.local(cop.x, cop.z)
+  const pts = cop.patrolLoop
+  if (!pts || !pts.length) return computePursuitPlan(sim, cop, 0)
+  const [wpIx, wpIz] = pts[cop.patrolIdx % pts.length]
+  const tx = wpIx * city.sx,
+    tz = wpIz * city.sz
+  const segDx = tx - cLoc.x,
+    segDz = tz - cLoc.z
+  let segLen = hypot(segDx, segDz)
+  if (segLen < 14) {
+    cop.patrolIdx = (cop.patrolIdx + 1) % pts.length
+  }
+  const [curIx, curIz] = pts[cop.patrolIdx % pts.length]
+  const [nxtIx, nxtIz] = pts[(cop.patrolIdx + 1) % pts.length]
+  const ctx = curIx * city.sx,
+    ctz = curIz * city.sz
+  const cdx = ctx - cLoc.x,
+    cdz = ctz - cLoc.z
+  segLen = hypot(cdx, cdz)
+  const laneOff = (sim.track.id === 'tokyo' ? -1 : 1) * 3.8
+  const dirA = atan2(cdx, -cdz)
+  const look = clamp(10 + cop.speed * 0.28, 10, max(10, segLen))
+  let lx = cLoc.x + (cdx / max(1, segLen)) * look + cos(dirA) * laneOff * 0.3
+  let lz = cLoc.z + (cdz / max(1, segLen)) * look + sin(dirA) * laneOff * 0.3
+  if (abs(cdx) < 12) lx = curIx * city.sx + (cdz < 0 ? laneOff : -laneOff)
+  else if (abs(cdz) < 12) lz = curIz * city.sz + (cdx > 0 ? laneOff : -laneOff)
+
+  let turnNear = 0,
+    turnFar = 0
+  const ndx = nxtIx * city.sx - ctx,
+    ndz = nxtIz * city.sz - ctz
+  const nlen = hypot(ndx, ndz)
+  if (segLen < 42 && nlen > 1) {
+    const corner = wrapAngle(atan2(ndx, -ndz) - dirA)
+    turnFar = corner * clamp((42 - segLen) / 30, 0.3, 1)
+    if (segLen < 12) {
+      const blend = clamp((12 - segLen) / 12, 0, 1)
+      lx = ctx + (ndx / nlen) * (blend * 13)
+      lz = ctz + (ndz / nlen) * (blend * 13)
+      turnNear = corner
+    }
+  }
+  const wp = city.world(lx, lz)
+  const fx = sin(cop.yaw),
+    fz = -cos(cop.yaw),
+    rx = cos(cop.yaw),
+    rz = sin(cop.yaw)
+  let speedCap = cop.patrolSpeed || 13.5
+  if (abs(turnFar) > 0.35) speedCap = min(speedCap, 11)
+  if (abs(turnNear) > 0.3) speedCap = min(speedCap, 9)
+
+  // Slow down smoothly for player or traffic ahead while patrolling normally.
+  let trafficPenalty = 0
+  const checkAhead = (o) => {
+    if (!o || o.hidden || o === cop) return
+    const dx = o.x - cop.x,
+      dz = o.z - cop.z
+    if (abs(dx) > 28 || abs(dz) > 28) return
+    const ahead = dx * fx + dz * fz
+    const lat = abs(dx * rx + dz * rz)
+    if (ahead > 2 && ahead < 22 && lat < 2.4) {
+      speedCap = min(speedCap, max(0, (ahead - 6) * 0.9))
+      if (ahead < 9) trafficPenalty = max(trafficPenalty, (9 - ahead) / 9)
+    }
+  }
+  checkAhead(sim.p)
+  for (let i = 0; i < sim.cars.length; i++) checkAhead(sim.cars[i])
+  for (let i = 0; i < (sim.policeFleet?.length || 0); i++) checkAhead(sim.policeFleet[i])
+
+  const aimYaw = atan2(wp.x - cop.x, cop.z - wp.z)
+  const headingErr = wrapAngle(aimYaw - cop.yaw)
+  const { leftClear, rightClear } = probeSideWalls(sim, cop)
+  const distToPlayer = hypot(sim.p.x - cop.x, sim.p.z - cop.z)
+  return {
+    goalX: wp.x,
+    goalZ: wp.z,
+    headingErr,
+    crossErr: 0,
+    distToPlayer,
+    closingSpeed: 0,
     turnNear,
     turnFar,
     leftClear,

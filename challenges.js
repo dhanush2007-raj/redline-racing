@@ -58,6 +58,7 @@ export class Challenges {
   }
   reset() {
     if (this.run?.event.route) this.restoreTraffic()
+    if (!this.sim.race) this.sim.countdown = 0
     this.run = null
     this.result = null
     this.points = 0
@@ -80,7 +81,11 @@ export class Challenges {
     const sim = this.sim
     this.launch(event.route ? 15 : id === 'drift' ? sim.city.length * 0.3 : 20, event.route)
     this.run = { event, elapsed: 0, index: 0, score: 0, started: false }
-    if (event.route) prepareRivals(sim, this.run)
+    if (event.route) {
+      prepareRivals(sim, this.run)
+      sim.countdown = 3
+    }
+    sim.clearWanted?.()
     this.lastX = sim.p.x
     this.lastZ = sim.p.z
   }
@@ -121,7 +126,7 @@ export class Challenges {
     const r = this.run
     const speed = hypot(p.speed, p.side)
     if (r) {
-      if (p.throttle > 0.02 || speed > 0.15) r.started = true
+      if (r.gates ? this.sim.countdown <= 0 : p.throttle > 0.02 || speed > 0.15) r.started = true
       if (r.started) r.elapsed += dt
       if (r.gates) {
         const progress = r.event.route.nearest(p.x, p.z).s

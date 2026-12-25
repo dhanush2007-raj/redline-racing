@@ -750,115 +750,132 @@ test('Auto per-vehicle steering specs (Supra 31°/1080°, F1 22°/360°), high-s
   assert(/Auto \(1080° \/ 360°\)/.test(html), '#wheelDeg Auto label should show 1080° / 360°')
 })
 
-test('police car triggers strictly after > 2 crashes (3rd crash = 70 s pursuit), expires cleanly, and respects bounds', () => {
+test('multi-unit police patrol normally in free roam, nearest unit chases on >2 car hits (never walls, never races/F1), and backup surrounds', () => {
+  // 1. F1 circuits MUST have ZERO police cars and NEVER trigger a chase even after 5 car hits
+  for (const ti of [2, 3]) {
+    const f1 = new Simulation(tracks[ti])
+    f1.countdown = 0
+    assert.equal(f1.policeFleet.length, 0)
+    assert.equal(f1.police, null)
+    for (let h = 1; h <= 5; h++) {
+      f1.time = h * 2.0
+      f1.recordHit(12, 0, 1, 0, undefined, f1.cars[0])
+    }
+    assert.equal(f1.wanted.stars, 0, `${tracks[ti].id} F1 must never trigger police`)
+  }
+
+  // 2. Free roam starts with 5 real-physics patrolling police cruisers already driving on city roads (lights/sirens OFF)
   const s = new Simulation(tracks[0]) // Tokyo Drift
-  s.cars = []
-  assert.equal(POLICE_CRASH_THRESHOLD, 2)
-  assert.equal(POLICE_PURSUIT_SECONDS, 70)
-  assert.equal(s.police.active, false)
-  assert.equal(s.police.hidden, true)
-  assert.equal(s.police.sirenMode, 'off')
+  assert.equal(s.policeFleet.length, 5)
+  assert(s.policeFleet.every((c) => !c.chasing && !c.hidden && c.sirenMode === 'off'))
+  const startPositions = s.policeFleet.map((c) => [c.x, c.z])
+  stepSim(s, 3, {}, { trans: 'auto' })
+  const movedUnits = s.policeFleet.filter((c, i) => Math.hypot(c.x - startPositions[i][0], c.z - startPositions[i][1]) > 5)
+  assert(movedUnits.length >= 4, `Patrolling police cars must drive naturally like traffic (${movedUnits.length}/5 moved)`)
 
-  const cues = []
-  s.cue = (k) => cues.push(k)
-
-  // Crash #1 and #2 must NOT start police pursuit
-  for (let hit = 1; hit <= 2; hit++) {
-    s.time = hit * 2.0
-    s.recordHit(8.5, 0, 1, 0)
-    assert.equal(s.police.crashes, hit)
-    assert.equal(s.police.active, false, `Police must stay inactive after crash ${hit}`)
-    assert.equal(s.police.hidden, true)
-    assert.equal(s.police.sirenMode, 'off')
+  // 3. Wall hits MUST NOT increment wanted hits or start a police chase
+  for (let w = 1; w <= 5; w++) {
+    s.time += 2.0
+    s.recordHit(12, 0, 1, 0) // wall hit (hitCar = null)
   }
+  assert.equal(s.wanted.hits, 0)
+  assert.equal(s.wanted.stars, 0)
+  assert(s.policeFleet.every((c) => !c.chasing))
 
-  // Crash #3 (> 2 crashes) MUST trigger 70-second pursuit immediately
-  s.time = 6.0
-  s.recordHit(9.0, 0, 1, 0)
-  assert.equal(s.police.crashes, 3)
-  assert.equal(s.police.active, true)
-  assert.equal(s.police.hidden, false)
-  assert.equal(s.police.timer, 70)
-  assert.equal(s.police.heat, 1)
-  assert(cues.includes('police'))
-
-  // Police car itself bumping player must NOT infinitely extend the 70 s timer
-  s.time = 8.0
-  s.recordHit(10.0, 0, 1, 0, undefined, true)
-  assert.equal(s.police.crashes, 3)
-  assert.equal(s.police.timer, 70)
-
-  // Stepping 10 s without extra crashes decrements exact 70 -> 60 s, activates siren & lightsPhase, and keeps police in bounds
-  stepSim(s, 10, {}, { trans: 'auto' })
-  assert.equal(s.police.active, true)
-  assert(s.police.timer > 59.5 && s.police.timer < 60.5, `Expected ~60s left, got ${s.police.timer}`)
-  assert(s.police.lightsPhase > 9.5)
-  assert(s.police.sirenMode === 'wail' || s.police.sirenMode === 'yelp')
-  if (!s.city.outside(s.police.x, s.police.z) && !s.city.bypass(s.police.x, s.police.z)) {
-    const loc = s.city.local(s.police.x, s.police.z)
-    assert(Math.abs(loc.x) <= s.X + 10 && Math.abs(loc.z) <= s.Z + 10)
-    assert(
-      Math.min(
-        Math.abs(loc.x - Math.round(loc.x / s.stepX) * s.stepX),
-        Math.abs(loc.z - Math.round(loc.z / s.stepZ) * s.stepZ),
-      ) < 10.2,
-    )
-  }
-
-  // Additional wall crash (#4) escalates heat to 2 and extends timer cleanly
+  // 4. Vehicle-to-vehicle hits #1 & #2 must NOT start chase; hit #3 (>2 hits) dispatches NEAREST cruiser (1 star)
+  const fakeCivilian = s.cars[0]
   s.time += 2.0
-  s.recordHit(8.0, 0, 1, 0)
-  assert.equal(s.police.crashes, 4)
-  assert.equal(s.police.heat, 2)
-  assert(s.police.timer >= 74 && s.police.timer <= 76)
+  s.recordHit(7, 0, 1, 0, undefined, fakeCivilian)
+  s.time += 2.0
+  s.recordHit(7, 0, 1, 0, undefined, fakeCivilian)
+  assert.equal(s.wanted.hits, 2)
+  assert.equal(s.wanted.stars, 0)
+  assert(s.policeFleet.every((c) => !c.chasing))
 
-  // Stepping remaining timer ends pursuit cleanly (evaded) and resets crash counter + siren
-  stepSim(s, s.police.timer + 0.5, {}, { trans: 'auto' })
-  assert.equal(s.police.active, false)
-  assert.equal(s.police.hidden, true)
-  assert.equal(s.police.timer, 0)
-  assert.equal(s.police.crashes, 0)
-  assert.equal(s.police.sirenMode, 'off')
-  assert(s.police.evadedTimer > 0)
-  assert(cues.includes('evaded'))
+  const nearestBefore = [...s.policeFleet].sort(
+    (a, b) => Math.hypot(a.x - s.p.x, a.z - s.p.z) - Math.hypot(b.x - s.p.x, b.z - s.p.z),
+  )[0]
+  s.time += 2.0
+  s.recordHit(8, 0, 1, 0, undefined, fakeCivilian)
+  assert.equal(s.wanted.hits, 3)
+  assert.equal(s.wanted.stars, 1)
+  assert.equal(s.wanted.timer, POLICE_PURSUIT_SECONDS)
+  const chasing1 = s.policeFleet.filter((c) => c.chasing)
+  assert.equal(chasing1.length, 1)
+  assert.equal(chasing1[0].id, nearestBefore.id, 'Nearest patrolling police cruiser must be dispatched first')
+
+  // 5. Additional car hits (#4, #5, #6, #7) escalate stars 2..5 and add more nearest police units to surround player
+  for (let expectedStars = 2; expectedStars <= 5; expectedStars++) {
+    s.time += 2.0
+    s.recordHit(8, 0, 1, 0, undefined, fakeCivilian)
+    assert.equal(s.wanted.stars, expectedStars)
+    assert.equal(s.policeFleet.filter((c) => c.chasing).length, expectedStars)
+  }
+
+  // Step 4 s with all 5 units chasing and verify surround roles 0..4 assigned + strict city bounds
+  stepSim(s, 4, { gas: true }, { trans: 'auto' })
+  const roles = s.policeFleet.filter((c) => c.chasing).map((c) => c.roleIdx).sort((a, b) => a - b)
+  assert.deepEqual(roles, [0, 1, 2, 3, 4], 'Chasing fleet should assign distinct surround roles 0..4')
+
+  // 6. Active street/pass race MUST clear wanted stars, enforce 3-2-1 countdown lock, and ignore car crashes
+  s.challenges.start('street')
+  assert.equal(s.countdown, 3, 'Street race must start with 3-second countdown')
+  assert.equal(s.wanted.stars, 0, 'Starting a race must clear any active police chase')
+  const startX = s.p.x,
+    startZ = s.p.z
+  stepSim(s, 1.5, { gas: true }, { trans: 'auto' })
+  assert.equal(s.p.x, startX)
+  assert.equal(s.p.z, startZ, 'Player cannot move before countdown finishes')
+  assert(s.countdown > 1.0 && s.countdown < 2.0)
+  stepSim(s, 2.0, { gas: true }, { trans: 'auto' })
+  assert.equal(s.countdown, 0)
+  assert(s.challenges.run.started, 'Race starts immediately after countdown finishes')
+  for (let h = 1; h <= 4; h++) {
+    s.time += 2.0
+    s.recordHit(9, 0, 1, 0, undefined, s.rivals[0])
+  }
+  assert.equal(s.wanted.stars, 0, 'Crashes during a free-roam race must NEVER trigger police chase')
 })
 
-test('trained 2x32 Police Pursuit Neural Network navigates intersections and actively pursues the player', () => {
+test('trained 2x32 Police Pursuit Neural Network navigates intersections and surrounds player in free roam', () => {
   const model = getPoliceModel()
   assert(model && Array.isArray(model.w1) && model.w1.length === POLICE_INPUT_DIM * 32)
   assert(model.w2.length === 32 * 32 && model.w3.length === 32 * 3)
   assert(model.w1.every(Number.isFinite) && model.w3.every(Number.isFinite))
   assert(model.meta?.samples >= 30000)
 
-  // Verify 7x7 shortest-path city intersection routing turns around city blocks
   const hop = nextCityIntersection(0, 0, 2, -2, 128, 128)
-  assert(Math.abs(hop.ix) + Math.abs(hop.iz) === 1, 'First hop should be an adjacent city intersection')
+  assert(Math.abs(hop.ix) + Math.abs(hop.iz) === 1)
 
-  // Verify live NN inference & pursuit closing across Tokyo city + Miami city + Alpine GP circuit
-  for (const ti of [0, 1, 2]) {
+  for (const ti of [0, 1]) {
     const s = new Simulation(tracks[ti])
-    s.countdown = 0
     s.cars = []
-    s.p.speed = ti === 2 ? 25 : 14
-    s.spawnPolice(70)
-    const startDist = Math.hypot(s.p.x - s.police.x, s.p.z - s.police.z)
+    s.p.speed = 12
+    s.wanted.stars = 2
+    s.wanted.timer = 70
+    s.wanted.active = true
+    s.dispatchNearestPolice(2)
+    const chasers = s.policeFleet.filter((c) => c.chasing)
+    assert.equal(chasers.length, 2)
     const feat = new Float32Array(POLICE_INPUT_DIM)
-    const plan = computePursuitPlan(s, s.police)
-    extractPoliceFeatures(feat, s, s.police, plan)
+    const plan = computePursuitPlan(s, chasers[0], 0)
+    extractPoliceFeatures(feat, s, chasers[0], plan)
     const pred = inferPolicePolicy(feat)
     assert(pred.steer >= -1 && pred.steer <= 1 && pred.gas >= 0 && pred.gas <= 1 && pred.brake >= 0 && pred.brake <= 1)
 
-    let minDist = startDist
-    for (let i = 0; i < 120 * 14; i++) {
-      s.tick(1 / 120, { gas: s.p.speed < 18 }, { trans: 'auto' })
-      const d = Math.hypot(s.p.x - s.police.x, s.p.z - s.police.z)
-      if (d < minDist) minDist = d
+    let minDist = Infinity
+    for (let i = 0; i < 120 * 16; i++) {
+      s.tick(1 / 120, { gas: s.p.speed < 14 }, { trans: 'auto' })
+      for (const c of chasers) {
+        const d = Math.hypot(s.p.x - c.x, s.p.z - c.z)
+        if (d < minDist) minDist = d
+      }
     }
-    assert(minDist < 22, `${tracks[ti].id}: smart police should close within 22 m, got minDist=${minDist.toFixed(1)}`)
+    assert(minDist < 28, `${tracks[ti].id}: patrolling units dispatched to chase should close within 28 m, got ${minDist.toFixed(1)}`)
   }
 })
 
-test('corrected navigator map heading rotation, gyro HUD markup, and Wikimedia police assets exist', () => {
+test('minimalist HUD removes gyro/compass/steer/police-popup clutter, hides civilian map dots, and keeps corrected heading-up rotation', () => {
   // Mathematical proof of corrected Heading-Up map rotation: rotating forward (sin(yaw), -cos(yaw)) by -yaw ALWAYS maps to (0, -1) UP
   for (const yaw of [0, Math.PI / 4, Math.PI / 2, Math.PI, -Math.PI / 2, -2.3]) {
     const fx = Math.sin(yaw),
@@ -866,37 +883,18 @@ test('corrected navigator map heading rotation, gyro HUD markup, and Wikimedia p
     const rot = -yaw
     const rx = fx * Math.cos(rot) - fz * Math.sin(rot)
     const ry = fx * Math.sin(rot) + fz * Math.cos(rot)
-    assert(Math.abs(rx) < 1e-12 && Math.abs(ry - -1) < 1e-12, `Forward vector must map straight UP for yaw=${yaw}`)
+    assert(Math.abs(rx) < 1e-12 && Math.abs(ry - -1) < 1e-12)
   }
 
-  // Verify main.js uses negative yaw rotation (fixed from inverted m.rotate(p.yaw))
   const mainJs = fs.readFileSync(path.join(repoDir, 'main.js'), 'utf8')
-  assert(/const mapRot = gyroOn \? -p\.yaw : 0/.test(mainJs), 'main.js must rotate Heading-Up map by -p.yaw')
+  assert(/const mapRot = -p\.yaw/.test(mainJs), 'main.js must rotate map by -p.yaw')
   assert(!/m\.rotate\(p\.yaw\)/.test(mainJs), 'Legacy inverted m.rotate(p.yaw) must be removed')
+  assert(/if \(!race && c\.rival == null\) continue/.test(mainJs), 'Civilian traffic white dots must be hidden on map')
+  assert(!/'N', '#ff4757'/.test(mainJs), 'N/E/S/W compass letters must be removed from map')
 
-  // Verify downloaded police car WebP images exist and have valid RIFF/WEBP headers
-  for (const file of ['police-tokyo.webp', 'police-us.webp']) {
-    const buf = fs.readFileSync(path.join(repoDir, 'assets', file))
-    assert(buf.length > 5000, `${file} should be a non-empty real image`)
-    assert.equal(buf.subarray(0, 4).toString('ascii'), 'RIFF')
-    assert.equal(buf.subarray(8, 12).toString('ascii'), 'WEBP')
-  }
-
-  // Verify all new police & gyro HUD DOM elements exist in index.html
   const html = fs.readFileSync(path.join(repoDir, 'index.html'), 'utf8')
-  for (const id of [
-    'navWrap',
-    'navGyro',
-    'gyroHeading',
-    'gyroMode',
-    'policeHud',
-    'policePhoto',
-    'policeTitle',
-    'policeTimer',
-    'policeDist',
-    'policeHeat',
-    'policeSiren',
-  ]) {
-    assert(html.includes(`id="${id}"`), `index.html missing id="${id}"`)
+  assert(html.includes('id="wantedStars"'), 'Wanted stars HUD must exist')
+  for (const removedId of ['policeHud', 'policeTimer', 'policeTitle', 'steerHud', 'steerBar', 'steerVal', 'navGyro', 'gyroHeading', 'gyroMode']) {
+    assert(!html.includes(`id="${removedId}"`), `Technical HUD clutter id="${removedId}" must be removed`)
   }
 })

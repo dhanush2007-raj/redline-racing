@@ -282,7 +282,8 @@ export class Lite {
         },
       ])
     }
-    const renderList = sim.police && sim.police.active && !sim.police.hidden ? [...sim.cars, sim.police, p] : [...sim.cars, p]
+    const visiblePolice = (sim.policeFleet || []).filter((cop) => !cop.hidden)
+    const renderList = visiblePolice.length ? [...sim.cars, ...visiblePolice, p] : [...sim.cars, p]
     for (const car of renderList) {
       if (car.hidden || (car === p && this.cameraMode >= 2)) continue
       const cp = car === p ? pose : sim.carPoseAt(car, alpha, this.carPose)
@@ -340,12 +341,18 @@ export class Lite {
           )
           if (car.police) {
             r('#10141c', -0.92, -0.45, 1.84, 0.27)
-            const cyc = ((car.lightsPhase || sim.time) * 2.4) % 1
-            const redOn = cyc < 0.46
-            const blueOn = cyc >= 0.5
-            r(redOn ? '#ff1c2d' : '#521018', -0.52, -1.39, 0.46, 0.16)
-            r('#181c24', -0.06, -1.39, 0.12, 0.16)
-            r(blueOn ? '#1680ff' : '#10244a', 0.06, -1.39, 0.46, 0.16)
+            if (car.chasing) {
+              const cyc = ((car.lightsPhase || sim.time) * 2.4) % 1
+              const redOn = cyc < 0.46
+              const blueOn = cyc >= 0.5
+              r(redOn ? '#ff1c2d' : '#521018', -0.52, -1.39, 0.46, 0.16)
+              r('#181c24', -0.06, -1.39, 0.12, 0.16)
+              r(blueOn ? '#1680ff' : '#10244a', 0.06, -1.39, 0.46, 0.16)
+            } else {
+              r('#3b0b10', -0.52, -1.39, 0.46, 0.14)
+              r('#181c24', -0.06, -1.39, 0.12, 0.14)
+              r('#0b1c3b', 0.06, -1.39, 0.46, 0.14)
+            }
           }
           r('#172043', -0.67, -1.23, 1.34, 0.39)
           r(car.damage?.rear > 0.62 ? '#361f27' : '#f02e47', -0.77, -0.68, 0.48, 0.18)

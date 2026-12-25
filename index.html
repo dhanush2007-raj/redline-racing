@@ -68,39 +68,17 @@
           ><button id="camera" data-icon="camera" class="round" aria-label="Change camera"></button
           ><button id="pause" data-icon="pause" class="round" aria-label="Pause"></button>
         </nav>
-        <div id="navWrap">
-          <canvas id="map" width="400" height="400" aria-label="Gyro navigation map"></canvas>
-          <div id="navGyro">
-            <span id="gyroHeading">000° N</span>
-            <button id="gyroMode" type="button" aria-pressed="true" title="Toggle Gyro Heading-Up or North-Up map">
-              GYRO
-            </button>
-          </div>
-        </div>
-        <div id="policeHud" hidden role="status" aria-live="polite">
-          <div class="police-lights" aria-hidden="true">
-            <span class="light-red"></span><span class="light-blue"></span>
-          </div>
-          <div class="police-body">
-            <img id="policePhoto" src="assets/police-tokyo.webp" alt="Pursuing police patrol car" />
-            <div class="police-meta">
-              <b id="policeTitle">POLICE PURSUIT</b>
-              <div class="police-stats">
-                <strong id="policeTimer">70s</strong>
-                <span id="policeDist">40 m</span>
-                <span id="policeHeat">HEAT 1</span>
-              </div>
-              <small id="policeSiren">SIREN ACTIVE · EVADE TO ESCAPE</small>
-            </div>
-          </div>
+        <canvas id="map" width="400" height="400" aria-label="Navigation map"></canvas>
+        <div id="wantedStars" hidden role="status" aria-live="polite" aria-label="Wanted level">
+          <span class="star" aria-hidden="true">★</span>
+          <span class="star" aria-hidden="true">★</span>
+          <span class="star" aria-hidden="true">★</span>
+          <span class="star" aria-hidden="true">★</span>
+          <span class="star" aria-hidden="true">★</span>
         </div>
         <div id="meter">
           <div id="rev"></div>
           <b id="gear">1</b><strong id="speed">0</strong><span>km/h</span><small id="rpm"></small>
-          <div id="steerHud" aria-hidden="true">
-            <div id="steerTrack"><i id="steerBar"></i></div>
-            <small id="steerVal">0°</small>
-          </div>
         </div>
         <div id="objective" hidden></div>
         <div id="combo" hidden></div>
