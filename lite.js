@@ -26,7 +26,7 @@ export class Lite {
   repair() {
     for (let i = 0; i < this.interp.wheels.length; i++) this.interp.wheels[i].damage = 0
   }
-  build(sim, q) {
+  build(sim, q, onProgress) {
     this.clear()
     this.sim = sim
     const prevOnRepair = sim.onRepair
@@ -38,6 +38,7 @@ export class Lite {
     sim.onRepair = this._onRepair
     this.quality(q)
     this.cameraMode = 0
+    onProgress?.(0.35, 'Building 2D fallback map…')
     const { road } = sim
     const tile = (color, ...points) => {
       for (const q of points) q[2] = (q[2] || 0) + elevation(q[0], q[1], sim.race)
@@ -85,6 +86,7 @@ export class Lite {
           for (const side of [-1, 1]) ribbon(start, end, 0.19, side * 9, '#ecedee')
         }
     }
+    onProgress?.(1, 'Track ready')
   }
   render(dt, alpha = 1) {
     const ip = this.sim.poseAt(alpha, this.interp)

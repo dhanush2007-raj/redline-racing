@@ -6,6 +6,7 @@
     <meta name="theme-color" content="#070910" />
     <title>Redline | Credits &amp; Licenses</title>
     <link rel="icon" href="icon.svg" />
+    <link rel="stylesheet" href="cursor.css" />
     <style>
       @font-face {
         font-family: Display;
@@ -114,6 +115,7 @@
       }
       .back-btn:hover {
         background: var(--lime-hi);
+        color: #070a0d;
       }
       .back-btn:focus-visible,
       a:focus-visible {
@@ -161,7 +163,7 @@
         text-decoration-color: rgba(192, 255, 35, 0.45);
         text-underline-offset: 3px;
       }
-      a:hover {
+      a:not(.back-btn):not(.brand):hover {
         color: var(--lime-hi);
         text-decoration-color: var(--lime-hi);
       }
@@ -215,5 +217,9 @@
         <p>Barlow and Barlow Condensed, <a href="art/OFL.txt">SIL Open Font License</a> and <a href="art/OFL-condensed.txt">condensed font license</a>.</p>
       </section>
     </main>
+    <script type="module">
+      import { initCustomCursor } from './cursor.js'
+      initCustomCursor()
+    </script>
   </body>
 </html>

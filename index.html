@@ -11,6 +11,7 @@
     <link rel="icon" href="icon.svg" />
     <link rel="preload" href="art/title.ttf" as="font" type="font/ttf" crossorigin />
     <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="cursor.css" />
   </head>
   <body>
     <main id="home">
@@ -99,14 +100,17 @@
         </div>
       </div>
     </div>
-    <div id="loading" hidden>
-      <div class="brand">
-        <svg viewBox="0 0 64 36" fill="currentColor" aria-hidden="true">
-          <path d="M0 36 21 0h9L9 36zm14 0L35 0h10L24 36zm15 0L50 0h14L43 36z" /></svg
-        >REDLINE
+    <div id="loading" hidden role="status" aria-live="polite" aria-label="Loading track" data-progress="0">
+      <div class="load-logo" aria-hidden="true">
+        <svg viewBox="0 0 64 36" fill="currentColor">
+          <path class="slash" d="M0 36 21 0h9L9 36z" />
+          <path class="slash" d="M14 36 35 0h10L24 36z" />
+          <path class="slash" d="M29 36 50 0h14L43 36z" />
+        </svg>
       </div>
-      <div class="load-bar" aria-hidden="true"><span></span></div>
-      <p>Preparing track…</p>
+      <div class="load-brand">REDLINE</div>
+      <div class="load-pct-box"><span id="loadPct">0%</span></div>
+      <p id="loadStatus" class="load-status">Preparing track…</p>
     </div>
     <dialog id="panel" aria-labelledby="panelTitle">
       <div class="heading">

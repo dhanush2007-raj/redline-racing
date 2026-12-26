@@ -1,0 +1,431 @@
+/* ==========================================================================
+   REDLINE MOTORSPORT CUSTOM CURSOR SYSTEM
+   - Obsidian-and-acid-lime rounded stealth dart matching brand silhouette
+   - Custom action reticles (drive, button, slider, select, camera orbit drag)
+   - Custom synced loading spinner + percentage chip directly on cursor
+   - Custom win celebration aura + skewed confetti burst launched from cursor
+   - Top-layer safe via [popover="manual"] with native SVG fallback for pickers
+   ========================================================================== */
+
+:root {
+  --rl-dart-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 28 28'%3E%3Cpath d='M4.4 2.4L22.2 12.1Q24.4 13.3 22.0 14.2L13.4 15.8Q11.4 16.2 10.2 17.9L6.9 22.8Q5.4 24.8 4.9 22.3L2.5 4.4Q2.2 1.8 4.4 2.4Z' fill='%23090d16' stroke='%23c0ff23' stroke-width='2.1' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+
+@media (hover: hover) and (pointer: fine) {
+  html,
+  body,
+  button,
+  a,
+  select,
+  input,
+  label {
+    cursor: var(--rl-dart-svg) 3 3, auto;
+  }
+
+  /* Hide native OS cursor once live custom cursor activates */
+  html.custom-cursor-on,
+  html.custom-cursor-on * {
+    cursor: none !important;
+  }
+
+  /* Inside open top-layer <select> pickers, keep exact custom SVG dart visible at hardware speed */
+  html.custom-cursor-on select::picker(select),
+  html.custom-cursor-on select::picker(select) * {
+    cursor: var(--rl-dart-svg) 3 3, pointer !important;
+  }
+}
+
+/* Top-layer popover reset (full viewport, transparent, never captures clicks) */
+#redlineCursor.rl-cursor {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 2147483647;
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+#redlineCursor.rl-cursor::backdrop {
+  display: none;
+}
+#redlineCursor.rl-cursor.is-visible {
+  opacity: 1;
+}
+#redlineCursor.rl-cursor.is-idle {
+  opacity: 0.2;
+  transition: opacity 0.55s ease;
+}
+#redlineCursor.rl-cursor.in-picker .rl-cursor-arrow,
+#redlineCursor.rl-cursor.in-picker .rl-cursor-ring,
+#redlineCursor.rl-cursor.in-picker .rl-cursor-badge {
+  opacity: 0;
+}
+
+.rl-cursor-fx {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+/* Primary Rounded Stealth Dart Pointer (hotspot aligned at 3px, 3px) */
+.rl-cursor-arrow {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 28px;
+  height: 28px;
+  margin: -3px 0 0 -3px;
+  pointer-events: none;
+  will-change: transform;
+  z-index: 4;
+}
+.rl-cursor-arrow svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  overflow: visible;
+  filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.72)) drop-shadow(0 0 6px rgba(192, 255, 35, 0.22));
+  transform-origin: 3px 3px;
+  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), filter 0.16s ease;
+}
+.rl-dart-body {
+  fill: #090d16;
+  stroke: #c0ff23;
+  stroke-width: 2.15;
+  stroke-linejoin: round;
+  transition: fill 0.14s ease, stroke 0.14s ease, stroke-width 0.14s ease;
+}
+
+/* Action States on the Dart Pointer */
+.rl-cursor[data-state='button'] .rl-cursor-arrow svg,
+.rl-cursor[data-state='select'] .rl-cursor-arrow svg {
+  transform: scale(1.08);
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.75)) drop-shadow(0 0 10px rgba(192, 255, 35, 0.48));
+}
+.rl-cursor[data-state='drive'] .rl-cursor-arrow svg {
+  transform: scale(1.13);
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.85)) drop-shadow(0 0 12px rgba(255, 255, 255, 0.4));
+}
+.rl-cursor[data-state='drive'] .rl-dart-body {
+  fill: #070a0d;
+  stroke: #ffffff;
+  stroke-width: 2.25;
+}
+.rl-cursor[data-state='slider'] .rl-cursor-arrow svg {
+  transform: scale(1.04);
+}
+.rl-cursor[data-state='drag'] .rl-cursor-arrow svg {
+  transform: scale(0.95);
+}
+.rl-cursor.is-pressed .rl-cursor-arrow svg {
+  transform: scale(0.84) translate(1px, 1px);
+}
+.rl-cursor.is-win .rl-dart-body {
+  fill: #0a0f18;
+  stroke: #ffd84d;
+  stroke-width: 2.35;
+}
+.rl-cursor.is-win .rl-cursor-arrow svg {
+  transform: scale(1.14);
+  filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.75)) drop-shadow(0 0 14px rgba(255, 216, 77, 0.75));
+}
+
+/* Trailing Skewed Motorsport Action Reticle */
+.rl-cursor-ring {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 34px;
+  height: 34px;
+  margin: -12px 0 0 -12px;
+  pointer-events: none;
+  will-change: transform;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  transition: opacity 0.15s ease;
+}
+.rl-bracket {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border-color: rgba(192, 255, 35, 0.45);
+  border-style: solid;
+  transform: skewX(-10deg);
+  transition:
+    transform 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    width 0.18s ease,
+    height 0.18s ease,
+    border-color 0.18s ease,
+    opacity 0.16s ease;
+}
+.rl-b-tl {
+  top: 1px;
+  left: 1px;
+  border-width: 2px 0 0 2px;
+  border-top-left-radius: 3px;
+}
+.rl-b-br {
+  right: 1px;
+  bottom: 1px;
+  border-width: 0 2px 2px 0;
+  border-bottom-right-radius: 3px;
+}
+
+/* Hover / Action Reticle Morphing */
+.rl-cursor[data-state='default'] .rl-bracket {
+  opacity: 0.42;
+}
+.rl-cursor[data-state='button'] .rl-bracket {
+  width: 14px;
+  height: 14px;
+  border-color: #c0ff23;
+  opacity: 1;
+}
+.rl-cursor[data-state='drive'] .rl-bracket {
+  width: 16px;
+  height: 14px;
+  border-color: #c0ff23;
+  opacity: 1;
+  box-shadow: 0 0 10px rgba(192, 255, 35, 0.35);
+}
+.rl-cursor[data-state='slider'] .rl-bracket {
+  width: 18px;
+  height: 10px;
+  border-color: #c0ff23;
+  opacity: 1;
+}
+.rl-cursor[data-state='select'] .rl-bracket {
+  width: 14px;
+  height: 14px;
+  border-color: #c0ff23;
+  opacity: 0.95;
+}
+.rl-cursor[data-state='drag'] .rl-bracket {
+  width: 18px;
+  height: 12px;
+  border-color: #ffffff;
+  opacity: 1;
+}
+.rl-cursor.is-pressed .rl-b-tl {
+  transform: skewX(-10deg) translate(3px, 3px);
+}
+.rl-cursor.is-pressed .rl-b-br {
+  transform: skewX(-10deg) translate(-3px, -3px);
+}
+.rl-cursor.is-loading .rl-bracket,
+.rl-cursor.is-win .rl-bracket {
+  opacity: 0;
+}
+
+/* Action Micro-Cues Inside Reticle */
+.rl-slider-arrows,
+.rl-drive-chevrons,
+.rl-select-caret,
+.rl-win-star {
+  position: absolute;
+  font: 800 12px/1 Barlow, Arial, sans-serif;
+  color: #c0ff23;
+  text-shadow: 0 1px 4px #000;
+  white-space: nowrap;
+  opacity: 0;
+  transform: scale(0.7);
+  transition: opacity 0.14s ease, transform 0.16s ease;
+  pointer-events: none;
+}
+.rl-slider-arrows {
+  bottom: -20px;
+  font-size: 13px;
+  letter-spacing: 3px;
+  padding: 2px 6px 2px 8px;
+  border-radius: 3px;
+  background: rgba(9, 13, 22, 0.94);
+  border: 1px solid #c0ff23;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.65);
+  transform: skewX(-10deg) scale(0.75);
+}
+.rl-cursor[data-state='slider'] .rl-slider-arrows,
+.rl-cursor[data-state='drag'] .rl-slider-arrows {
+  opacity: 1;
+  transform: skewX(-10deg) scale(1);
+}
+.rl-drive-chevrons {
+  right: -13px;
+  bottom: -8px;
+  font-size: 14px;
+  color: #070a0d;
+  background: #c0ff23;
+  padding: 1px 5px;
+  border-radius: 3px;
+  transform: skewX(-10deg) scale(0.75);
+  box-shadow: 0 0 10px rgba(192, 255, 35, 0.55);
+  text-shadow: none;
+}
+.rl-cursor[data-state='drive'] .rl-drive-chevrons {
+  opacity: 1;
+  transform: skewX(-10deg) scale(1);
+}
+.rl-select-caret {
+  right: -12px;
+  bottom: -11px;
+  font-size: 11px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: rgba(9, 13, 22, 0.94);
+  border: 1px solid #c0ff23;
+  transform: skewX(-10deg) scale(0.75);
+}
+.rl-cursor[data-state='select'] .rl-select-caret {
+  opacity: 1;
+  transform: skewX(-10deg) scale(1);
+}
+
+/* Custom Loading Ring Directly Around Cursor */
+.rl-cursor-spin {
+  position: absolute;
+  width: 44px;
+  height: 44px;
+  opacity: 0;
+  transform: scale(0.72);
+  transition: opacity 0.18s ease, transform 0.2s ease;
+  overflow: visible;
+}
+.rl-spin-track {
+  fill: none;
+  stroke: rgba(192, 255, 35, 0.18);
+  stroke-width: 2.5;
+}
+.rl-spin-arc {
+  fill: none;
+  stroke: #c0ff23;
+  stroke-width: 3;
+  stroke-linecap: butt;
+  transform-origin: 22px 22px;
+}
+.rl-spin-arc-1 {
+  stroke-dasharray: 24 84;
+}
+.rl-spin-arc-2 {
+  stroke: #e4ff92;
+  stroke-dasharray: 14 94;
+  stroke-dashoffset: -44;
+}
+.rl-cursor.is-loading .rl-cursor-spin {
+  opacity: 1;
+  transform: scale(1);
+  animation: rlCursorSpin 0.85s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .rl-cursor.is-loading .rl-cursor-spin {
+    animation-duration: 5s;
+  }
+}
+@keyframes rlCursorSpin {
+  to {
+    transform: scale(1) rotate(360deg);
+  }
+}
+
+/* Custom Win Celebration Aura & Star Directly In Cursor */
+.rl-win-star {
+  top: -16px;
+  right: -14px;
+  font-size: 16px;
+  color: #ffd84d;
+  text-shadow: 0 0 10px rgba(255, 216, 77, 0.85), 0 0 18px rgba(192, 255, 35, 0.55);
+}
+.rl-cursor.is-win .rl-win-star {
+  opacity: 1;
+  transform: scale(1.1);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .rl-cursor.is-win .rl-win-star {
+    animation: rlWinStarPulse 0.9s ease-in-out infinite;
+  }
+}
+@keyframes rlWinStarPulse {
+  0%,
+  100% {
+    transform: scale(1) rotate(-8deg);
+  }
+  50% {
+    transform: scale(1.26) rotate(10deg);
+  }
+}
+
+/* Skewed Carbon-and-Lime Live Badge Attached to Cursor (Loading % or Win Tag) */
+.rl-cursor-badge {
+  position: fixed;
+  top: 0;
+  left: 0;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: rgba(9, 13, 22, 0.94);
+  border: 1.5px solid #c0ff23;
+  color: #c0ff23;
+  font: 800 11px/1.1 Barlow, Arial, sans-serif;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.65), 0 0 12px rgba(192, 255, 35, 0.28);
+  opacity: 0;
+  pointer-events: none;
+  will-change: transform;
+  z-index: 4;
+  transition: opacity 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+.rl-cursor-badge.show {
+  opacity: 1;
+}
+.rl-cursor.is-win .rl-cursor-badge {
+  background: linear-gradient(135deg, #c0ff23, #ffd84d);
+  border-color: #fff6b8;
+  color: #070a0d;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.65), 0 0 18px rgba(255, 216, 77, 0.55);
+}
+
+/* GPU-Composited Action Sparks & Win Celebration Confetti Shards */
+.rl-particle {
+  position: fixed;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+.rl-particle.pulse,
+.rl-particle.win-ring {
+  width: var(--p-size, 32px);
+  height: var(--p-size, 32px);
+  border-radius: 5px;
+  border: 2px solid var(--p-col, #c0ff23);
+  box-shadow: 0 0 14px var(--p-col, #c0ff23);
+}
+.rl-particle.spark {
+  width: var(--p-size, 6px);
+  height: 2.5px;
+  border-radius: 2px;
+  background: var(--p-col, #c0ff23);
+  box-shadow: 0 0 8px var(--p-col, #c0ff23);
+}
+.rl-particle.confetti {
+  width: var(--p-size, 9px);
+  height: calc(var(--p-size, 9px) * 0.55);
+  border-radius: 2px;
+  background: var(--p-col, #c0ff23);
+  box-shadow: 0 0 8px rgba(192, 255, 35, 0.35);
+}
+.rl-particle.star-shard {
+  width: var(--p-size, 10px);
+  height: var(--p-size, 10px);
+  background: var(--p-col, #ffd84d);
+  clip-path: polygon(50% 0%, 63% 35%, 100% 38%, 72% 60%, 82% 96%, 50% 74%, 18% 96%, 28% 60%, 0% 38%, 37% 35%);
+  box-shadow: 0 0 10px rgba(255, 216, 77, 0.65);
+}

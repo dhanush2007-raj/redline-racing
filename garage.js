@@ -57,10 +57,22 @@ const tailPositions = [
   [0.487, 2.12],
   [0.578, 2.087],
 ]
-export async function roadCar(f1, night, glow) {
-  const { scene } = await new GLTFLoader()
-    .setMeshoptDecoder(MeshoptDecoder)
-    .loadAsync(f1 ? 'assets/rb22.glb' : 'assets/supra.glb')
+export async function roadCar(f1, night, glow, onProgress) {
+  const url = f1 ? 'assets/rb22.glb' : 'assets/supra.glb'
+  const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
+  const { scene } = await new Promise((resolve, reject) =>
+    loader.load(
+      url,
+      resolve,
+      (ev) => {
+        if (!onProgress) return
+        if (ev.lengthComputable && ev.total > 0) onProgress(Math.min(1, ev.loaded / ev.total))
+        else if (ev.loaded > 0) onProgress(Math.min(0.92, ev.loaded / (f1 ? 2_200_000 : 3_000_000)))
+      },
+      reject,
+    ),
+  )
+  onProgress?.(1)
   const group = new T.Group(),
     body = new T.Group()
   group.add(body)

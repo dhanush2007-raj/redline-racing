@@ -161,15 +161,26 @@ export class PowertrainAudio {
     }
     return this.samples.get(name)
   }
-  async prepare(race) {
-    if (!this.ctx) return
+  async prepare(race, onProgress) {
+    if (!this.ctx) {
+      onProgress?.(1)
+      return
+    }
     this.mute()
     this.voices.forEach((v) => v.source.stop())
     this.voices = []
     const bank = banks[+race]
+    const names = ['crash', ...bank.map((v) => v[0])]
+    let done = 0
     try {
       const [impact, ...sounds] = await Promise.all(
-        ['crash', ...bank.map((v) => v[0])].map((n) => this.sample(n)),
+        names.map((n) =>
+          this.sample(n).then((buf) => {
+            done++
+            onProgress?.(done / names.length)
+            return buf
+          }),
+        ),
       )
       this.impact = impact
       this.voices = sounds.map((s, i) => ({
@@ -179,6 +190,7 @@ export class PowertrainAudio {
       }))
     } catch (error) {
       console.warn('Could not decode engine audio', error)
+      onProgress?.(1)
     }
   }
   mute() {

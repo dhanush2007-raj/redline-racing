@@ -1,7 +1,9 @@
 import { Lite } from './lite.js'
 import { scoreText, medals } from './challenges.js'
 import { PowertrainAudio } from './audio.js'
+import { initCustomCursor } from './cursor.js'
 const audio = new PowertrainAudio()
+const cursor = initCustomCursor()
 import {
   tracks,
   Simulation,
@@ -352,6 +354,7 @@ function clear() {
 function pause() {
   if (!sim) return
   playing = false
+  cursor.setDriving(false)
   clear()
   audio.mute()
   dialog(sim.finished ? (sim.timedOut ? 'Time up' : 'Race complete') : 'Paused', false)
@@ -364,6 +367,12 @@ function pause() {
         : 'P' + sim.position + ' / 6  ·  ' + clock(sim.time)
       : tracks[selected].model)
   $('resume').hidden = $('close').hidden = !!sim.finished
+  if (sim.finished && !sim.timedOut && sim.position <= 3) {
+    cursor.celebrate({
+      tier: sim.position === 1 ? 'victory' : 'podium',
+      label: sim.position === 1 ? 'P1 VICTORY ★' : 'P' + sim.position + ' PODIUM ★',
+    })
+  }
 }
 function resume() {
   panel.close()
@@ -371,6 +380,7 @@ function resume() {
   refreshHint()
   last = performance.now()
   playing = true
+  cursor.setDriving(true)
   audio.unlock()
 }
 $('pause').onclick = pause
@@ -378,6 +388,7 @@ $('resume').onclick = resume
 $('exit').onclick = () => {
   panel.close()
   sim = null
+  cursor.setDriving(false)
   view.clear()
   $('game').hidden = true
   $('home').hidden = false
@@ -547,15 +558,27 @@ function readGamepad() {
 let last = 0,
   acc = 0,
   prevGear,
-  lastBuzz = 0
+  lastBuzz = 0,
+  loadPeak = 0
+function setLoadProgress(pct, status) {
+  const val = Math.round(clamp(pct, 0, 100))
+  loadPeak = Math.max(loadPeak, val)
+  $('loadPct').textContent = loadPeak + '%'
+  $('loading').dataset.progress = String(loadPeak)
+  if (status) $('loadStatus').textContent = status
+  cursor.setLoading(true, loadPeak)
+}
 async function launch() {
   if (busy) return
   heldDuringLoad.clear()
   busy = true
+  loadPeak = 0
   $('loading').hidden = false
   $('close').hidden = false
+  setLoadProgress(0, 'Preparing track…')
   audio.unlock()
   try {
+    setLoadProgress(6, 'Initializing renderer…')
     if (!view) {
       if ($('view').getContext('webgl2', { antialias: false, powerPreference: 'high-performance' })) {
         const { World } = await import('./world.js')
@@ -564,6 +587,7 @@ async function launch() {
         view = new Lite($('view'))
       }
     }
+    setLoadProgress(14, 'Building simulation…')
     view.roadMotion = settings.roadMotion / 100
     sim = new Simulation(tracks[selected])
     syncSimSettings()
@@ -578,6 +602,7 @@ async function launch() {
       if (settings.audio) audio.cue(kind)
       if (kind === 'police') buzz(120)
       else if (kind !== 'bank') buzz(kind === 'gate' ? 22 : 90)
+      if (kind === 'evaded') cursor.celebrate({ tier: 'evaded', label: 'ESCAPED' })
     }
     sim.hit = (m, contact) => {
       buzz(Math.min(180, 30 + m * 4))
@@ -586,10 +611,30 @@ async function launch() {
     }
     $('home').hidden = true
     $('game').hidden = false
-    await Promise.all([view.build(sim, settings.quality), audio.prepare(sim.race)])
+    let worldRatio = 0,
+      audioRatio = 0
+    const syncCombined = (status) => {
+      const pct = 18 + worldRatio * 66 + audioRatio * 14
+      setLoadProgress(pct, status)
+    }
+    syncCombined('Building road and scenery…')
+    await Promise.all([
+      Promise.resolve(
+        view.build(sim, settings.quality, (r, msg) => {
+          worldRatio = clamp(r, 0, 1)
+          syncCombined(msg)
+        }),
+      ),
+      audio.prepare(sim.race, (r) => {
+        audioRatio = clamp(r, 0, 1)
+        syncCombined()
+      }),
+    ])
     acc = 0
     prevGear = 1
+    setLoadProgress(100, 'Ready')
     renderGame(0)
+    await new Promise((resolve) => setTimeout(resolve, 110))
     resume()
     for (const k of heldDuringLoad) action(k, true)
   } catch (err) {
@@ -600,6 +645,7 @@ async function launch() {
     alert('Could not load the track. ' + err.message)
   } finally {
     busy = false
+    cursor.setLoading(false, 100)
     $('loading').hidden = true
   }
 }
@@ -937,6 +983,7 @@ function overview(id, stop) {
 }
 function showEvents(result) {
   playing = false
+  cursor.setDriving(false)
   clear()
   audio.mute()
   dialog(result ? 'Run complete' : 'Challenges', false)
@@ -963,6 +1010,12 @@ function showEvents(result) {
       '  ' +
       ('★'.repeat(stars) + '☆'.repeat(3 - stars))
     events.result = null
+    if (stars >= 1 || best) {
+      cursor.celebrate({
+        tier: stars >= 3 ? 'victory' : 'podium',
+        label: best ? 'NEW BEST ★' : stars >= 3 ? 'GOLD ★★★' : 'CLEARED ★',
+      })
+    }
   }
   const dest = $('destination')
   const fraction = sim.mile?.s / sim.city.region.length

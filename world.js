@@ -558,7 +558,7 @@ export class World {
     resources.forEach((r) => r.dispose())
     this.scene = null
   }
-  async build(sim, quality) {
+  async build(sim, quality, onProgress) {
     this.clear()
     this.sim = sim
     const prevOnRepair = sim.onRepair
@@ -571,13 +571,18 @@ export class World {
     const scene = (this.scene = new T.Scene()),
       glow = radial(),
       rnd = random(21)
+    onProgress?.(0.06, 'Building road and scenery…')
     this.wind = environment(scene, sim, glow)
+    onProgress?.(0.18, 'Loading vehicle model…')
     try {
-      this.player = await roadCar(sim.race, sim.track.night, glow)
+      this.player = await roadCar(sim.race, sim.track.night, glow, (r) =>
+        onProgress?.(0.18 + r * 0.5, 'Loading vehicle model…'),
+      )
     } catch (error) {
       console.warn('Using lightweight vehicle', error)
       this.player = vehicle(sim.race, reflections(sim.track.night, rnd), glow, sim.track.night)
     }
+    onProgress?.(0.7, 'Preparing traffic and rivals…')
     this.orbit = this.kick = 0
     this.particles = collisionParticles(scene)
     scene.add(this.player.group)
@@ -588,12 +593,14 @@ export class World {
     this.skids = tireEffects(scene, glow, rnd)
     this.contacts = contactShadows(sim, scene)
     this.cars = await traffic(sim, scene)
+    onProgress?.(0.86, 'Configuring physics and optics…')
     this.police = createPoliceFleet(sim, scene, glow)
     this.leaves = leaves(sim, scene, rnd)
     this.optics = new Optics(scene, this.renderer, sim.track.night)
     this.snap = true
     this.quality(quality)
     this.cameraMode = 0
+    onProgress?.(1, 'Track ready')
   }
   repair() {
     // Restore any deformed 3D body vertices & sprites back to pristine stock geometry

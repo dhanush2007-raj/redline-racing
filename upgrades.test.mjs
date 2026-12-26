@@ -1831,10 +1831,20 @@ test('unified motorsport box theme covers all dropdowns, thumb-mounted slider bo
   const js = fs.readFileSync(path.join(repoDir, 'main.js'), 'utf8')
   const credits = fs.readFileSync(path.join(repoDir, 'credits.html'), 'utf8')
 
-  // 1. Accessible dialog labelling & loading progress bar
+  // 1. Accessible dialog labelling & sequential 3-slash logo loader (NO progress bar on loading screen)
   assert(/<dialog[^>]*id="panel"[^>]*aria-labelledby="panelTitle"/.test(html))
   assert(/<h2[^>]*id="panelTitle"/.test(html))
-  assert(/class="load-bar"/.test(html))
+  assert(!html.includes('load-bar'), 'Loading screen must NOT show a progress bar')
+  assert(!css.includes('.load-bar'), 'Legacy .load-bar CSS must be removed')
+
+  const loadingMatch = html.match(/<div id="loading"[\s\S]*?<\/div>\s*<dialog/)
+  assert(loadingMatch, '#loading container must exist')
+  const loadingMarkup = loadingMatch[0]
+  const slashCount = (loadingMarkup.match(/class="slash"/g) || []).length
+  assert.equal(slashCount, 3, 'Loading logo must split the 3 slashes into 3 separate animated paths')
+  const brandIdx = loadingMarkup.indexOf('REDLINE')
+  const pctIdx = loadingMarkup.indexOf('id="loadPct"')
+  assert(brandIdx > 0 && pctIdx > brandIdx, 'Loading percentage (#loadPct) must appear directly below REDLINE')
 
   // 2. All 5 progressive sliders wrapped in .slider-box with thumb-mounted .slider-thumb-val outputs
   for (const [rangeId, outId] of [
@@ -1885,4 +1895,48 @@ test('unified motorsport box theme covers all dropdowns, thumb-mounted slider bo
       assert(!content.toLowerCase().includes(stale), `Stale off-theme color ${stale} found in ${name}`)
     }
   }
+})
+
+test('custom motorsport cursor, actions, loader sync, win celebrations, and 3-slash staggered loader are wired site-wide', () => {
+  const html = fs.readFileSync(path.join(repoDir, 'index.html'), 'utf8')
+  const css = fs.readFileSync(path.join(repoDir, 'style.css'), 'utf8')
+  const js = fs.readFileSync(path.join(repoDir, 'main.js'), 'utf8')
+  const credits = fs.readFileSync(path.join(repoDir, 'credits.html'), 'utf8')
+  const cursorJs = fs.readFileSync(path.join(repoDir, 'cursor.js'), 'utf8')
+  const cursorCss = fs.readFileSync(path.join(repoDir, 'cursor.css'), 'utf8')
+  const worldJs = fs.readFileSync(path.join(repoDir, 'world.js'), 'utf8')
+  const garageJs = fs.readFileSync(path.join(repoDir, 'garage.js'), 'utf8')
+  const audioJs = fs.readFileSync(path.join(repoDir, 'audio.js'), 'utf8')
+
+  // 1. Site-wide stylesheet & module wiring (main app + credits page)
+  assert(html.includes('href="cursor.css"'))
+  assert(credits.includes('href="cursor.css"'))
+  assert(credits.includes("from './cursor.js'"))
+  assert(js.includes("from './cursor.js'"))
+
+  // 2. Cursor engine capabilities: custom dart, actions, loading spinner + %, win celebration particles, top-layer popover
+  assert(cursorJs.includes('export function initCustomCursor'))
+  assert(cursorJs.includes("setAttribute('popover', 'manual')"))
+  assert(cursorJs.includes('function detectAction'))
+  assert(cursorJs.includes('function spawnClickBurst'))
+  assert(cursorJs.includes('function celebrate'))
+  assert(cursorJs.includes('function setLoading'))
+  assert(cursorCss.includes('select::picker(select)'))
+  assert(cursorCss.includes('@media (prefers-reduced-motion: reduce)'))
+  assert(cursorCss.includes('.rl-cursor.is-win'))
+  assert(cursorCss.includes('.rl-cursor.is-loading'))
+
+  // 3. Real loading progress callbacks wired through launch -> world -> garage -> audio -> cursor
+  assert(js.includes('function setLoadProgress'))
+  assert(js.includes('cursor.setLoading(true'))
+  assert(js.includes('cursor.celebrate('))
+  assert(worldJs.includes('async build(sim, quality, onProgress)'))
+  assert(garageJs.includes('export async function roadCar(f1, night, glow, onProgress)'))
+  assert(audioJs.includes('async prepare(race, onProgress)'))
+
+  // 4. Sequential 3-slash animation uses sibling-index() with @supports fallback and reduced-motion override
+  assert(css.includes('@supports (animation-delay: calc(sibling-index() * 0.1s))'))
+  assert(css.includes('@supports not (animation-delay: calc(sibling-index() * 0.1s))'))
+  assert(css.includes('@keyframes slashWave'))
+  assert(css.includes('@keyframes slashWaveCalm'))
 })
