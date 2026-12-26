@@ -1,41 +1,66 @@
 /* ==========================================================================
    REDLINE MOTORSPORT CUSTOM CURSOR SYSTEM
-   - Compact 20px obsidian-and-acid-lime rounded stealth dart
-   - Bottom live movement pill (camera orbit & slider drag; zero forward/backward arrows)
-   - Never duplicates on-screen progress/loading indicators inside the cursor
-   - Win celebration aura, star, badge & skewed confetti burst launched from cursor
-   - Always promoted to the browser's Top Layer via [popover="manual"]
+   - Simple, compact 19px hardware-layer SVG dart cursor (strictly on top of
+     EVERY browser layer: open <select> pickers, <dialog>, #loading, HUD & 3D)
+   - Zero outer corner brackets or clutter around the dart
+   - Compact bottom [ ‹ › ] pill during 3D camera orbit & slider drag
+   - Win celebration gold dart, pulsing star, badge & confetti burst from cursor
    ========================================================================== */
 
 :root {
-  --rl-dart-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 28 28'%3E%3Cpath d='M4.4 2.4L22.2 12.1Q24.4 13.3 22.0 14.2L13.4 15.8Q11.4 16.2 10.2 17.9L6.9 22.8Q5.4 24.8 4.9 22.3L2.5 4.4Q2.2 1.8 4.4 2.4Z' fill='%23090d16' stroke='%23c0ff23' stroke-width='2.35' stroke-linejoin='round'/%3E%3C/svg%3E");
+  --rl-dart-default: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='19' height='19' viewBox='0 0 24 24'%3E%3Cpath d='M3.8 2.1L19.1 10.4Q21 11.4 18.9 12.2L11.5 13.6Q9.8 13.9 8.8 15.4L5.9 19.6Q4.6 21.3 4.2 19.1L2.2 3.8Q1.9 1.6 3.8 2.1Z' fill='%23070a0f' stroke='%23c0ff23' stroke-width='1.55' stroke-linejoin='round'/%3E%3C/svg%3E");
+  --rl-dart-contrast: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='19' height='19' viewBox='0 0 24 24'%3E%3Cpath d='M3.8 2.1L19.1 10.4Q21 11.4 18.9 12.2L11.5 13.6Q9.8 13.9 8.8 15.4L5.9 19.6Q4.6 21.3 4.2 19.1L2.2 3.8Q1.9 1.6 3.8 2.1Z' fill='%23070a0f' stroke='%23ffffff' stroke-width='1.65' stroke-linejoin='round'/%3E%3C/svg%3E");
+  --rl-dart-win: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='19' height='19' viewBox='0 0 24 24'%3E%3Cpath d='M3.8 2.1L19.1 10.4Q21 11.4 18.9 12.2L11.5 13.6Q9.8 13.9 8.8 15.4L5.9 19.6Q4.6 21.3 4.2 19.1L2.2 3.8Q1.9 1.6 3.8 2.1Z' fill='%23070a0f' stroke='%23ffd84d' stroke-width='1.75' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
 @media (hover: hover) and (pointer: fine) {
+  /* Native hardware cursor layer — always strictly above every browser layer, dialog, and dropdown picker */
   html,
   body,
+  dialog,
+  dialog::backdrop,
+  canvas,
+  #loading,
+  #hud {
+    cursor: var(--rl-dart-default) 2 2, auto;
+  }
+
   button,
   a,
+  label,
   select,
-  input,
-  label {
-    cursor: var(--rl-dart-svg) 2 2, auto;
+  select::picker(select),
+  select::picker(select) *,
+  select option,
+  input[type='checkbox'],
+  input[type='range'],
+  .slider-box,
+  .slider-box input[type='range'],
+  .slider-box input[type='range']::-webkit-slider-thumb,
+  .slider-box input[type='range']::-moz-range-thumb,
+  #map.interactive {
+    cursor: var(--rl-dart-default) 2 2, pointer;
   }
 
-  /* Hide native OS cursor once live custom cursor activates */
-  html.custom-cursor-on,
-  html.custom-cursor-on * {
-    cursor: none !important;
+  /* Crisp white-rimmed dark dart over solid acid-lime surfaces so contrast stays sharp */
+  #drive,
+  .action,
+  #explore,
+  .back-btn,
+  .tabs .active,
+  .chip[aria-pressed='true'],
+  select option:checked {
+    cursor: var(--rl-dart-contrast) 2 2, pointer;
   }
 
-  /* Inside open top-layer <select> pickers, keep exact compact 20px custom dart visible */
-  html.custom-cursor-on select::picker(select),
-  html.custom-cursor-on select::picker(select) * {
-    cursor: var(--rl-dart-svg) 2 2, pointer !important;
+  /* Gold-rimmed dark dart during winning moments */
+  html.cursor-win,
+  html.cursor-win * {
+    cursor: var(--rl-dart-win) 2 2, auto;
   }
 }
 
-/* Top-layer popover reset (full viewport, transparent, strictly topmost over modals & overlays) */
+/* Lightweight Top-Layer Overlay ONLY for bottom [ ‹ › ] pill, click sparks & win celebration */
 #redlineCursor.rl-cursor {
   position: fixed;
   inset: 0;
@@ -57,15 +82,6 @@
 #redlineCursor.rl-cursor.is-visible {
   opacity: 1;
 }
-#redlineCursor.rl-cursor.is-idle {
-  opacity: 0.2;
-  transition: opacity 0.55s ease;
-}
-#redlineCursor.rl-cursor.in-picker .rl-cursor-arrow,
-#redlineCursor.rl-cursor.in-picker .rl-cursor-ring,
-#redlineCursor.rl-cursor.in-picker .rl-cursor-badge {
-  opacity: 0;
-}
 
 .rl-cursor-fx {
   position: fixed;
@@ -74,187 +90,35 @@
   overflow: hidden;
 }
 
-/* Compact 20px Rounded Stealth Dart Pointer (hotspot aligned at 2px, 2px) */
-.rl-cursor-arrow {
+.rl-cursor-anchor {
   position: fixed;
   top: 0;
   left: 0;
-  width: 20px;
-  height: 20px;
-  margin: -2px 0 0 -2px;
+  width: 0;
+  height: 0;
   pointer-events: none;
   will-change: transform;
   z-index: 4;
 }
-.rl-cursor-arrow svg {
-  width: 100%;
-  height: 100%;
-  display: block;
-  overflow: visible;
-  filter: drop-shadow(0 1.5px 4px rgba(0, 0, 0, 0.78)) drop-shadow(0 0 5px rgba(192, 255, 35, 0.24));
-  transform-origin: 2px 2px;
-  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), filter 0.16s ease;
-}
-.rl-dart-body {
-  fill: #090d16;
-  stroke: #c0ff23;
-  stroke-width: 2.35;
-  stroke-linejoin: round;
-  transition: fill 0.14s ease, stroke 0.14s ease, stroke-width 0.14s ease;
-}
 
-/* Crisp Action States on the Compact Dart */
-.rl-cursor[data-state='button'] .rl-cursor-arrow svg,
-.rl-cursor[data-state='select'] .rl-cursor-arrow svg {
-  transform: scale(1.07);
-  filter: drop-shadow(0 1.5px 5px rgba(0, 0, 0, 0.78)) drop-shadow(0 0 8px rgba(192, 255, 35, 0.5));
-}
-.rl-cursor[data-state='drive'] .rl-cursor-arrow svg {
-  transform: scale(1.1);
-  filter: drop-shadow(0 1.5px 5px rgba(0, 0, 0, 0.88)) drop-shadow(0 0 9px rgba(255, 255, 255, 0.42));
-}
-.rl-cursor[data-state='drive'] .rl-dart-body {
-  fill: #070a0d;
-  stroke: #ffffff;
-  stroke-width: 2.5;
-}
-.rl-cursor[data-state='slider'] .rl-cursor-arrow svg {
-  transform: scale(1.04);
-}
-.rl-cursor[data-state='drag'] .rl-cursor-arrow svg {
-  transform: scale(0.96);
-}
-.rl-cursor.is-pressed .rl-cursor-arrow svg {
-  transform: scale(0.84) translate(1px, 1px);
-}
-.rl-cursor.is-win .rl-dart-body {
-  fill: #0a0f18;
-  stroke: #ffd84d;
-  stroke-width: 2.55;
-}
-.rl-cursor.is-win .rl-cursor-arrow svg {
-  transform: scale(1.14);
-  filter: drop-shadow(0 2px 7px rgba(0, 0, 0, 0.8)) drop-shadow(0 0 12px rgba(255, 216, 77, 0.78));
-}
-
-/* Compact Skewed Motorsport Corner Reticle */
-.rl-cursor-ring {
-  position: fixed;
-  top: 0;
-  left: 0;
-  width: 26px;
-  height: 26px;
-  margin: -9px 0 0 -9px;
-  pointer-events: none;
-  will-change: transform;
-  z-index: 3;
-  display: grid;
-  place-items: center;
-  transition: opacity 0.14s ease;
-}
-.rl-bracket {
-  position: absolute;
-  width: 8px;
-  height: 8px;
-  border-color: rgba(192, 255, 35, 0.45);
-  border-style: solid;
-  transform: skewX(-10deg);
-  transition:
-    transform 0.16s cubic-bezier(0.22, 1, 0.36, 1),
-    width 0.16s ease,
-    height 0.16s ease,
-    border-color 0.16s ease,
-    opacity 0.14s ease;
-}
-.rl-b-tl {
-  top: 1px;
-  left: 1px;
-  border-width: 1.8px 0 0 1.8px;
-  border-top-left-radius: 2.5px;
-}
-.rl-b-br {
-  right: 1px;
-  bottom: 1px;
-  border-width: 0 1.8px 1.8px 0;
-  border-bottom-right-radius: 2.5px;
-}
-
-.rl-cursor[data-state='default'] .rl-bracket {
-  opacity: 0.38;
-}
-.rl-cursor[data-state='button'] .rl-bracket,
-.rl-cursor[data-state='select'] .rl-bracket {
-  width: 11px;
-  height: 11px;
-  border-color: #c0ff23;
-  opacity: 1;
-}
-.rl-cursor[data-state='drive'] .rl-bracket {
-  width: 12px;
-  height: 11px;
-  border-color: #c0ff23;
-  opacity: 1;
-  box-shadow: 0 0 8px rgba(192, 255, 35, 0.35);
-}
-.rl-cursor[data-state='slider'] .rl-bracket {
-  width: 13px;
-  height: 8px;
-  border-color: #c0ff23;
-  opacity: 1;
-}
-.rl-cursor[data-state='drag'] .rl-bracket {
-  width: 13px;
-  height: 10px;
-  border-color: #ffffff;
-  opacity: 1;
-}
-.rl-cursor.is-pressed .rl-b-tl {
-  transform: skewX(-10deg) translate(2px, 2px);
-}
-.rl-cursor.is-pressed .rl-b-br {
-  transform: skewX(-10deg) translate(-2px, -2px);
-}
-.rl-cursor.is-win .rl-bracket {
-  opacity: 0;
-}
-
-/* Bottom Live Movement Pill (camera orbit & slider movement; zero forward/backward arrows) */
+/* Compact bottom [ ‹ › ] pill directly below cursor during 3D camera orbit & slider drag */
 .rl-move-pill {
   position: absolute;
-  bottom: -16px;
-  left: 50%;
-  width: 30px;
-  height: 11px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0 4px;
+  top: 22px;
+  left: 8px;
+  padding: 2px 7px 2px 8px;
   border-radius: 3px;
   background: rgba(9, 13, 22, 0.94);
   border: 1.2px solid #c0ff23;
+  color: #c0ff23;
+  font: 800 12px/1 Barlow, Arial, sans-serif;
+  letter-spacing: 3px;
+  white-space: nowrap;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.7), 0 0 8px rgba(192, 255, 35, 0.22);
   opacity: 0;
   transform: translateX(-50%) skewX(-10deg) scale(0.75);
   transition: opacity 0.14s ease, transform 0.16s ease;
   pointer-events: none;
-}
-.rl-move-track {
-  position: relative;
-  width: 100%;
-  height: 3px;
-  border-radius: 2px;
-  background: rgba(192, 255, 35, 0.24);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.rl-move-dot {
-  width: 8px;
-  height: 5px;
-  border-radius: 1.5px;
-  background: #c0ff23;
-  box-shadow: 0 0 6px rgba(192, 255, 35, 0.75);
-  will-change: transform;
 }
 .rl-cursor[data-state='drag'] .rl-move-pill,
 .rl-cursor[data-state='slider'] .rl-move-pill {
@@ -262,11 +126,11 @@
   transform: translateX(-50%) skewX(-10deg) scale(1);
 }
 
-/* Custom Win Celebration Star & Badge Directly In Cursor (winning moment only) */
+/* Custom Win Celebration Star & Badge Directly In Cursor (winning moments only) */
 .rl-win-star {
   position: absolute;
-  top: -13px;
-  right: -11px;
+  top: -12px;
+  left: 14px;
   font: 800 13px/1 Barlow, Arial, sans-serif;
   color: #ffd84d;
   text-shadow: 0 0 8px rgba(255, 216, 77, 0.85), 0 0 14px rgba(192, 255, 35, 0.55);
@@ -330,14 +194,14 @@
 }
 .rl-particle.pulse,
 .rl-particle.win-ring {
-  width: var(--p-size, 24px);
-  height: var(--p-size, 24px);
+  width: var(--p-size, 22px);
+  height: var(--p-size, 22px);
   border-radius: 5px;
   border: 2px solid var(--p-col, #c0ff23);
   box-shadow: 0 0 12px var(--p-col, #c0ff23);
 }
 .rl-particle.spark {
-  width: var(--p-size, 5px);
+  width: var(--p-size, 4.5px);
   height: 2px;
   border-radius: 2px;
   background: var(--p-col, #c0ff23);
