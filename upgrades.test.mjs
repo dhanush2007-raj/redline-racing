@@ -1742,3 +1742,85 @@ test('traffic-aware 18->32->32->3 ML Smart Rival encodes 2 nearest cars, splits 
     assert.equal(offroadTicks, 0, `${tracks[ti].id} (${weather}) Smart Rival went offroad ${offroadTicks} ticks in 125%/100% traffic`)
   }
 })
+
+test('patrolling police roam smoothly across city streets for 60s without intersection donuts, wall freezes, or post-chase loops, and pass parked cars cleanly', () => {
+  for (const ti of [0, 1]) {
+    // 1. Extended 45-second calm roaming with full civilian traffic: zero wall hits, zero intersection donuts, every unit keeps roaming!
+    const s = new Simulation(tracks[ti])
+    const yawAcc = s.policeFleet.map(() => 0)
+    const prevYaw = s.policeFleet.map((c) => c.yaw)
+    const pos15 = s.policeFleet.map((c) => [c.x, c.z])
+    const minDisp15 = s.policeFleet.map(() => Infinity)
+    let wallEvents = 0
+    for (let i = 0; i < 120 * 45; i++) {
+      s.tick(1 / 120, {}, { trans: 'auto' })
+      for (let k = 0; k < s.policeFleet.length; k++) {
+        const c = s.policeFleet[k]
+        yawAcc[k] += Math.abs(angle(c.yaw - prevYaw[k]))
+        prevYaw[k] = c.yaw
+        if (c.wallHit && (c.wallClosing || 0) > 1.0) wallEvents++
+        if (i > 0 && i % (120 * 15) === 0) {
+          const d = Math.hypot(c.x - pos15[k][0], c.z - pos15[k][1])
+          if (d < minDisp15[k]) minDisp15[k] = d
+          pos15[k] = [c.x, c.z]
+        }
+      }
+    }
+    assert.equal(wallEvents, 0, `${tracks[ti].id} calm roaming hit walls (${wallEvents} ticks)`)
+    for (let k = 0; k < s.policeFleet.length; k++) {
+      assert(minDisp15[k] > 45, `${tracks[ti].id} cruiser ${k} stalled/circled during roaming (min 15s disp=${minDisp15[k].toFixed(1)}m)`)
+      assert(yawAcc[k] / (2 * Math.PI) < 3.5, `${tracks[ti].id} cruiser ${k} spun excessive circles (${(yawAcc[k] / (2 * Math.PI)).toFixed(1)} turns in 45s)`)
+    }
+
+    // 2. Post-chase return to normal roaming (clearWanted() after 5-star chase): all 5 units disperse cleanly without circling!
+    const s2 = new Simulation(tracks[ti])
+    s2.wanted.stars = 5
+    s2.wanted.timer = 70
+    s2.wanted.active = true
+    s2.dispatchNearestPolice(5)
+    stepSim(s2, 16, { gas: true }, { trans: 'auto' })
+    s2.clearWanted()
+    const postPos = s2.policeFleet.map((c) => [c.x, c.z])
+    const postMaxDisp = s2.policeFleet.map(() => 0)
+    const postYaw = s2.policeFleet.map((c) => c.yaw)
+    const postYawAcc = s2.policeFleet.map(() => 0)
+    let postWalls = 0
+    for (let i = 0; i < 120 * 30; i++) {
+      s2.tick(1 / 120, {}, { trans: 'auto' })
+      for (let k = 0; k < s2.policeFleet.length; k++) {
+        const c = s2.policeFleet[k]
+        postYawAcc[k] += Math.abs(angle(c.yaw - postYaw[k]))
+        postYaw[k] = c.yaw
+        if (c.wallHit && (c.wallClosing || 0) > 1.5) postWalls++
+        const d = Math.hypot(c.x - postPos[k][0], c.z - postPos[k][1])
+        if (d > postMaxDisp[k]) postMaxDisp[k] = d
+      }
+    }
+    assert.equal(postWalls, 0, `${tracks[ti].id} post-chase return hit walls (${postWalls} ticks)`)
+    for (let k = 0; k < s2.policeFleet.length; k++) {
+      assert(postMaxDisp[k] > 55, `${tracks[ti].id} cruiser ${k} failed to resume roaming after chase (maxDisp=${postMaxDisp[k].toFixed(1)}m)`)
+      assert(postYawAcc[k] / (2 * Math.PI) < 3.0, `${tracks[ti].id} cruiser ${k} spun intersection donuts after chase (${(postYawAcc[k] / (2 * Math.PI)).toFixed(1)} turns)`)
+    }
+
+    // 3. Parked-player passing: patrolling cruiser smoothly changes lanes around a parked player without hitting player or curb!
+    const s3 = new Simulation(tracks[ti])
+    s3.cars = []
+    const laneOff = (ti === 0 ? -1 : 1) * 3.45
+    Object.assign(s3.p, s3.city.pose(laneOff, -40, 0), { speed: 0 })
+    s3.locate()
+    const cop = s3.policeFleet[0]
+    Object.assign(cop, s3.city.pose(laneOff, -12, 0), { speed: 13.5, side: 0, turn: 0 })
+    cop.roamP0 = null
+    s3.locatePolice(cop)
+    let hitPlayer = false,
+      hitWall = false
+    for (let i = 0; i < 120 * 10; i++) {
+      s3.tick(1 / 120, {}, { trans: 'auto' })
+      if (Math.hypot(cop.x - s3.p.x, cop.z - s3.p.z) < 2.1) hitPlayer = true
+      if (cop.wallHit && (cop.wallClosing || 0) > 0.5) hitWall = true
+    }
+    assert(cop.z < s3.p.z - 15, `${tracks[ti].id} patrolling cruiser should smoothly pass parked player (copZ=${cop.z.toFixed(1)} vs pZ=${s3.p.z.toFixed(1)})`)
+    assert.equal(hitPlayer, false, `${tracks[ti].id} patrolling cruiser must not hit parked player while passing`)
+    assert.equal(hitWall, false, `${tracks[ti].id} patrolling cruiser must not hit curb/wall while passing`)
+  }
+})

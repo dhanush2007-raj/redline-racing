@@ -1028,24 +1028,30 @@ function analyzeTrajectory(sim, cop, baseSpeedCap, chasing, walls, obs, inTunnel
   // Wall-aware traffic avoidance & IDM-style safe yielding!
   if (!sim.race && obs.obsDist < 34 && abs(obs.obsLat) < 2.6) {
     if (!chasing) {
-      // Calm patrol: yield smoothly in-lane behind player/traffic/other cruisers.
-      if (obs.inLaneGap < 26) {
+      // Calm patrol: smoothly change lanes around a stopped/parked vehicle (e.g. player parked in lane) into the
+      // wider open-road lane early enough (from 32 m out!) so the cruiser is already laterally clear before reaching it.
+      const stoppedAhead = obs.inLaneGap < 32 && obs.inLaneLeadSpeed < 2.2 && abs(turnNear) < 0.78
+      const canL = walls.leftClear > 4.2 && walls.frontLeftClear > 13 && !obs.leftBlocked
+      const canR = walls.rightClear > 4.2 && walls.frontRightClear > 13 && !obs.rightBlocked
+      let passSide = 0
+      if (stoppedAhead) {
+        const preferRight =
+          abs(obs.obsLat) < 0.9 ? walls.rightClear >= walls.leftClear : obs.obsLat < 0
+        if (preferRight && canR) passSide = min(4.2, max(2.8, walls.rightClear - 2.4))
+        else if (!preferRight && canL) passSide = -min(4.2, max(2.8, walls.leftClear - 2.4))
+        else if (canR) passSide = min(4.2, max(2.8, walls.rightClear - 2.4))
+        else if (canL) passSide = -min(4.2, max(2.8, walls.leftClear - 2.4))
+      }
+      if (passSide !== 0) {
+        const urgency = clamp((32 - obs.inLaneGap) / 12, 0.65, 1)
+        goalX += rx * passSide * urgency
+        goalZ += rz * passSide * urgency
+        speedEnv = min(speedEnv, max(9.5, speedEnv * 0.85))
+      } else if (obs.inLaneGap < 26) {
         const desiredGap = 6.5 + max(0, speed) * 0.45
         const vFollow =
           obs.inLaneGap < 4.5 ? 0 : max(0, obs.inLaneLeadSpeed + (obs.inLaneGap - desiredGap) * 0.72)
         speedEnv = min(speedEnv, vFollow)
-      }
-      // Only gently edge around completely stopped obstacle if huge clearance exists.
-      if (obs.inLaneGap < 14 && obs.inLaneLeadSpeed < 1.5 && abs(turnNear) < 0.25) {
-        const canL = walls.leftClear > 4.6 && walls.frontLeftClear > 14 && !obs.leftBlocked
-        const canR = walls.rightClear > 4.6 && walls.frontRightClear > 14 && !obs.rightBlocked
-        if (canL && (!canR || obs.obsLat >= 0)) {
-          goalX -= rx * 2.4
-          goalZ -= rz * 2.4
-        } else if (canR) {
-          goalX += rx * 2.4
-          goalZ += rz * 2.4
-        }
       }
     } else {
       // Active pursuit: tight city formation dodge (< 22 m) extending smoothly to 34 m ONLY at high highway/mountain speeds (> 26 m/s)
@@ -1762,7 +1768,143 @@ export function computePursuitPlan(sim, cop, roleIdx = 0) {
   return res
 }
 
-// Calm city patrol planner: drives real physics smoothly along city block loops (or cleanly returns from bypass/mountain after a chase).
+// Choose the next grid intersection strictly forward/left/right from (curIx, curIz) — NEVER reversing back to (prevIx, prevIz) —
+// spreading patrolling cruisers organically across the city grid just like normal roaming cars.
+function pickNextRoamNode(sim, cop, prevIx, prevIz, curIx, curIz) {
+  const inDx = Math.sign(curIx - prevIx)
+  const inDz = Math.sign(curIz - prevIz)
+  const cands = []
+  const dirs = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ]
+  for (let i = 0; i < 4; i++) {
+    const nx = curIx + dirs[i][0]
+    const nz = curIz + dirs[i][1]
+    if (nx < -3 || nx > 3 || nz < -3 || nz > 3) continue
+    if (nx === prevIx && nz === prevIz) continue // strictly no 180-degree U-turns!
+    const straight = dirs[i][0] === inDx && dirs[i][1] === inDz
+    cands.push({ ix: nx, iz: nz, straight })
+  }
+  if (!cands.length) return [prevIx, prevIz]
+  if (cands.length === 1) return [cands[0].ix, cands[0].iz]
+
+  cop._roamStep = ((cop._roamStep || 0) + 1) | 0
+  const seed = ((cop.id + 1) * 73856093) ^ (cop._roamStep * 19349663) ^ ((curIx + 4) * 83492791) ^ ((curIz + 4) * 297121507)
+  const rng = ((seed >>> 0) % 1000) / 1000
+
+  // Prefer spreading away from intersections already targeted by another patrolling cruiser + natural mix of straight & turns.
+  const fleet = sim.policeFleet
+  let best = cands[0],
+    bestScore = -1e9
+  for (let i = 0; i < cands.length; i++) {
+    const c = cands[i]
+    let crowd = 0
+    if (fleet) {
+      for (let j = 0; j < fleet.length; j++) {
+        const o = fleet[j]
+        if (!o || o === cop || o.hidden || o.chasing) continue
+        if (o.roamP1 && o.roamP1[0] === c.ix && o.roamP1[1] === c.iz) crowd += 1.2
+        if (o.roamP2 && o.roamP2[0] === c.ix && o.roamP2[1] === c.iz) crowd += 0.6
+      }
+    }
+    const edgePen = (abs(c.ix) === 3 ? 0.18 : 0) + (abs(c.iz) === 3 ? 0.18 : 0)
+    const jitter = (((seed + i * 2654435761) >>> 0) % 1000) / 1000
+    // Keep ~48% straight avenues and ~52% smooth turns, with mild preference toward inner city avenues.
+    const score = (c.straight ? 0.32 : 0.28) + jitter * 0.72 + (i === Math.floor(rng * cands.length) ? 0.22 : 0) - crowd - edgePen
+    if (score > bestScore) {
+      bestScore = score
+      best = c
+    }
+  }
+  return [best.ix, best.iz]
+}
+
+// Initialize a forward-only 4-intersection roaming chain P0 -> P1 -> P2 -> P3 aligned with the cruiser's actual street & heading.
+function initRoamChain(sim, city, cop, cLoc) {
+  const nearIx = clamp(round(cLoc.x / city.sx), -3, 3)
+  const nearIz = clamp(round(cLoc.z / city.sz), -3, 3)
+  let onVert = abs(cLoc.x - nearIx * city.sx) <= abs(cLoc.z - nearIz * city.sz)
+  const fx = sin(cop.yaw),
+    fz = -cos(cop.yaw)
+  const w1 = city.local(cop.x + fx * 0.5, cop.z + fz * 0.5)
+  const lFx = w1.x - cLoc.x,
+    lFz = w1.z - cLoc.z
+
+  // Inside an intersection box, pick the street axis closest to the car's current heading so it rolls straight through smoothly!
+  if (abs(cLoc.x - nearIx * city.sx) < 12 && abs(cLoc.z - nearIz * city.sz) < 12) {
+    onVert = abs(lFz) >= abs(lFx)
+  }
+
+  let p0Ix, p0Iz, p1Ix, p1Iz
+  const setupVert = () => {
+    let dirZ = abs(lFz) > 0.04 ? (lFz >= 0 ? 1 : -1) : nearIz >= 3 ? -1 : 1
+    let zNext = dirZ > 0 ? clamp(ceil(cLoc.z / city.sz), -3, 3) : clamp(floor(cLoc.z / city.sz), -3, 3)
+    if (abs(zNext * city.sz - cLoc.z) < 14 && zNext + dirZ >= -3 && zNext + dirZ <= 3) zNext += dirZ
+    // If pointing off the outer boundary wall, turn along the valid horizontal perimeter street instead of reversing.
+    if (zNext * city.sz * dirZ <= cLoc.z * dirZ + 4 && (zNext === 3 || zNext === -3)) return false
+    p1Ix = nearIx
+    p1Iz = zNext
+    p0Ix = nearIx
+    p0Iz = clamp(zNext - dirZ, -3, 3)
+    if (p0Iz === p1Iz) p0Iz = zNext >= 3 ? 2 : -2
+    return true
+  }
+  const setupHoriz = () => {
+    let dirX = abs(lFx) > 0.04 ? (lFx >= 0 ? 1 : -1) : nearIx >= 3 ? -1 : 1
+    let xNext = dirX > 0 ? clamp(ceil(cLoc.x / city.sx), -3, 3) : clamp(floor(cLoc.x / city.sx), -3, 3)
+    if (abs(xNext * city.sx - cLoc.x) < 14 && xNext + dirX >= -3 && xNext + dirX <= 3) xNext += dirX
+    if (xNext * city.sx * dirX <= cLoc.x * dirX + 4 && (xNext === 3 || xNext === -3)) return false
+    p1Ix = xNext
+    p1Iz = nearIz
+    p0Ix = clamp(xNext - dirX, -3, 3)
+    p0Iz = nearIz
+    if (p0Ix === p1Ix) p0Ix = xNext >= 3 ? 2 : -2
+    return true
+  }
+
+  if (onVert) {
+    if (!setupVert()) {
+      if (!setupHoriz()) {
+        p0Ix = nearIx
+        p0Iz = nearIz
+        p1Ix = nearIx > 0 ? nearIx - 1 : nearIx + 1
+        p1Iz = nearIz
+      }
+    }
+  } else {
+    if (!setupHoriz()) {
+      if (!setupVert()) {
+        p0Ix = nearIx
+        p0Iz = nearIz
+        p1Ix = nearIx
+        p1Iz = nearIz > 0 ? nearIz - 1 : nearIz + 1
+      }
+    }
+  }
+
+  const p2 = pickNextRoamNode(sim, cop, p0Ix, p0Iz, p1Ix, p1Iz)
+  const p3 = pickNextRoamNode(sim, cop, p1Ix, p1Iz, p2[0], p2[1])
+  cop.roamP0 = [p0Ix, p0Iz]
+  cop.roamP1 = [p1Ix, p1Iz]
+  cop.roamP2 = p2
+  cop.roamP3 = p3
+}
+
+// Distance from point (px, pz) to axis-aligned street segment (ax, az) -> (bx, bz).
+function segDist2D(px, pz, ax, az, bx, bz) {
+  const vx = bx - ax,
+    vz = bz - az
+  const lenSq = vx * vx + vz * vz
+  if (lenSq < 1e-4) return hypot(px - ax, pz - az)
+  const t = clamp(((px - ax) * vx + (pz - az) * vz) / lenSq, 0, 1)
+  return hypot(px - (ax + vx * t), pz - (az + vz * t))
+}
+
+// Calm city patrol planner: drives real physics smoothly across the city grid like normal roaming traffic
+// (forward-only intersection chain with smooth 90-degree fillets, lane-keeping, and clean highway/mountain return).
 export function computePatrolPlan(sim, cop) {
   const city = sim.city
   const distToPlayer = hypot(sim.p.x - cop.x, sim.p.z - cop.z)
@@ -1773,8 +1915,9 @@ export function computePatrolPlan(sim, cop) {
   const laneOff = (sim.track.id === 'tokyo' ? -1 : 1) * 3.45
   const patrolSpeed = cop.patrolSpeed || 13.5
 
-  // Support explicit spline patrol loops (e.g. coastal bypass / mountain pass patrol episodes) OR return-to-city after chase!
+  // Support spline roaming on mountain pass / coastal bypass AND seamless return into the city grid after a chase!
   if (city.outside(cop.x, cop.z)) {
+    cop.roamP0 = null
     const cRef = city.region.nearest(cop.x, cop.z)
     const inTunnel = !!city.region.tunnel(cRef.s)
     const dir = cop.patrolSplineDir || (cos(cRef.yaw - cop.yaw) >= 0 ? 1 : -1)
@@ -1787,6 +1930,7 @@ export function computePatrolPlan(sim, cop) {
     return res
   }
   if (city.bypass(cop.x, cop.z)) {
+    cop.roamP0 = null
     const cRef = city.nearest(cop.x, cop.z)
     const dir = cop.patrolSplineDir || (cos(cRef.yaw - cop.yaw) >= 0 ? 1 : -1)
     const splOff = dir * laneOff
@@ -1797,138 +1941,52 @@ export function computePatrolPlan(sim, cop) {
     return res
   }
 
-  const pts = cop.patrolLoop
-  if (!pts || !pts.length) return computePursuitPlan(sim, cop, 0)
-
   const cLoc = city.local(cop.x, cop.z)
-  const n = pts.length
 
-  // Sync patrol traversal direction (+1 or -1) and target vertex to the cruiser's actual heading on first tick
-  // so cruisers spawned facing opposite to loop[0] flow forward cleanly without slamming a mid-block U-turn.
-  if (!cop._patrolDir) {
-    cop._patrolDir = 1
-    const fx = sin(cop.yaw),
-      fz = -cos(cop.yaw)
-    const w1 = city.local(cop.x + fx * 0.5, cop.z + fz * 0.5)
-    const lFx = w1.x - cLoc.x,
-      lFz = w1.z - cLoc.z
-    const lMag = max(1e-4, hypot(lFx, lFz))
-    let bestScore = -1e9,
-      bestIdx = cop.patrolIdx || 0,
-      bestDir = 1
-    for (let j = 0; j < n; j++) {
-      const a = pts[j],
-        b = pts[(j + 1) % n]
-      const ax = a[0] * city.sx,
-        az = a[1] * city.sz
-      const bx = b[0] * city.sx,
-        bz = b[1] * city.sz
-      const onVert = a[0] === b[0] && abs(cLoc.x - ax) < 12 && cLoc.z >= min(az, bz) - 14 && cLoc.z <= max(az, bz) + 14
-      const onHoriz = a[1] === b[1] && abs(cLoc.z - az) < 12 && cLoc.x >= min(ax, bx) - 14 && cLoc.x <= max(ax, bx) + 14
-      if (!onVert && !onHoriz) continue
-      const ex = bx - ax,
-        ez = bz - az
-      const eMag = max(1, hypot(ex, ez))
-      const dotFwd = (ex * lFx + ez * lFz) / (eMag * lMag)
-      if (dotFwd > bestScore) {
-        bestScore = dotFwd
-        bestIdx = (j + 1) % n
-        bestDir = 1
-      }
-      if (-dotFwd > bestScore) {
-        bestScore = -dotFwd
-        bestIdx = j
-        bestDir = -1
-      }
-    }
-    if (bestScore > 0.2) {
-      cop._patrolDir = bestDir
-      cop.patrolIdx = bestIdx
-    }
-  }
-
-  const pDir = cop._patrolDir || 1
-  const idx = ((cop.patrolIdx || 0) % n + n) % n
-  const prevPt = pts[(idx - pDir + n) % n]
-  const curPt = pts[idx]
-  const nxtPt = pts[(idx + pDir + n) % n]
-  const nxt2Pt = pts[(idx + 2 * pDir + n) % n]
-
-  const curX = curPt[0] * city.sx,
-    curZ = curPt[1] * city.sz
-  const prevX = prevPt[0] * city.sx,
-    prevZ = prevPt[1] * city.sz
-
-  // If cruiser is far off its patrol loop (e.g. returning after a pursuit), route back via city-grid Dijkstra!
-  const onLoopLeg =
-    (prevPt[0] === curPt[0] &&
-      abs(cLoc.x - curX) < 11 &&
-      cLoc.z >= min(prevZ, curZ) - 14 &&
-      cLoc.z <= max(prevZ, curZ) + 14) ||
-    (prevPt[1] === curPt[1] &&
-      abs(cLoc.z - curZ) < 11 &&
-      cLoc.x >= min(prevX, curX) - 14 &&
-      cLoc.x <= max(prevX, curX) + 14)
-
-  if (!onLoopLeg) {
-    const st = pickStartGridNode(city, cop, cLoc.x, cLoc.z, curPt[0], curPt[1])
-    const pathLen = solveGridPath(st.startIx, st.startIz, curPt[0], curPt[1], city.sx, city.sz)
-    const p1Ix = st.startIx,
-      p1Iz = st.startIz
-    const p2Ix = pathLen > 1 ? pathNodeX[1] : nxtPt[0]
-    const p2Iz = pathLen > 1 ? pathNodeZ[1] : nxtPt[1]
-    const p3Ix = pathLen > 2 ? pathNodeX[2] : nxt2Pt[0]
-    const p3Iz = pathLen > 2 ? pathNodeZ[2] : nxt2Pt[1]
-    const p0x = st.onVert
-      ? p1Ix * city.sx
-      : abs(p1Ix * city.sx - cLoc.x) > 3
-        ? cLoc.x - Math.sign(p1Ix * city.sx - cLoc.x) * 20
-        : p1Ix * city.sx - Math.sign(st.lFx || 1) * 40
-    const p0z = st.onVert
-      ? abs(p1Iz * city.sz - cLoc.z) > 3
-        ? cLoc.z - Math.sign(p1Iz * city.sz - cLoc.z) * 20
-        : p1Iz * city.sz - Math.sign(st.lFz || -1) * 40
-      : p1Iz * city.sz
-
-    sampleCityCornerChain(
-      city,
+  // Initialize or re-sync forward roaming chain whenever needed (spawn, post-chase return, or pushed off corridor).
+  if (!cop.roamP0 || !cop.roamP1 || !cop.roamP2 || !cop.roamP3) {
+    initRoamChain(sim, city, cop, cLoc)
+  } else {
+    const d1 = segDist2D(
       cLoc.x,
       cLoc.z,
-      p0x,
-      p0z,
-      p1Ix * city.sx,
-      p1Iz * city.sz,
-      p2Ix * city.sx,
-      p2Iz * city.sz,
-      p3Ix * city.sx,
-      p3Iz * city.sz,
-      p2Ix !== p1Ix || p2Iz !== p1Iz,
-      p3Ix !== p2Ix || p3Iz !== p2Iz,
-      laneOff,
-      laneOff,
-      null,
-      0,
-      1,
+      cop.roamP0[0] * city.sx,
+      cop.roamP0[1] * city.sz,
+      cop.roamP1[0] * city.sx,
+      cop.roamP1[1] * city.sz,
     )
-    const res = analyzeTrajectory(sim, cop, patrolSpeed, false, wallScratch, obsScratch, false)
-    res.distToPlayer = distToPlayer
-    res.closingSpeed = 0
-    return res
+    const d2 = segDist2D(
+      cLoc.x,
+      cLoc.z,
+      cop.roamP1[0] * city.sx,
+      cop.roamP1[1] * city.sz,
+      cop.roamP2[0] * city.sx,
+      cop.roamP2[1] * city.sz,
+    )
+    if (min(d1, d2) > 26) initRoamChain(sim, city, cop, cLoc)
   }
 
-  // On-loop patrol: smooth rounded fillet around curPt -> nxtPt, advancing patrolIdx ONLY after clearing the corner arc!
+  let p0x = cop.roamP0[0] * city.sx,
+    p0z = cop.roamP0[1] * city.sz
+  let p1x = cop.roamP1[0] * city.sx,
+    p1z = cop.roamP1[1] * city.sz
+  let p2x = cop.roamP2[0] * city.sx,
+    p2z = cop.roamP2[1] * city.sz
+  let p3x = cop.roamP3[0] * city.sx,
+    p3z = cop.roamP3[1] * city.sz
+
   const pastArc = sampleCityCornerChain(
     city,
     cLoc.x,
     cLoc.z,
-    prevX,
-    prevZ,
-    curX,
-    curZ,
-    nxtPt[0] * city.sx,
-    nxtPt[1] * city.sz,
-    nxt2Pt[0] * city.sx,
-    nxt2Pt[1] * city.sz,
+    p0x,
+    p0z,
+    p1x,
+    p1z,
+    p2x,
+    p2z,
+    p3x,
+    p3z,
     true,
     true,
     laneOff,
@@ -1937,8 +1995,32 @@ export function computePatrolPlan(sim, cop) {
     0,
     1,
   )
-  if (pastArc > 2.5) {
-    cop.patrolIdx = (idx + pDir + n) % n
+
+  // Advance chain smoothly whether going straight through P1 OR exiting a 90-degree corner fillet onto P1 -> P2!
+  const d1x = p1x - p0x,
+    d1z = p1z - p0z
+  const len1 = max(1, hypot(d1x, d1z))
+  const u1x = d1x / len1,
+    u1z = d1z / len1
+  const d2x = p2x - p1x,
+    d2z = p2z - p1z
+  const len2 = max(1, hypot(d2x, d2z))
+  const u2x = d2x / len2,
+    u2z = d2z / len2
+  const isTurn = abs(u1x * u2z - u1z * u2x) > 0.5
+  const progPastP1OnLeg1 = (cLoc.x - p1x) * u1x + (cLoc.z - p1z) * u1z
+  const progOnLeg2 = (cLoc.x - p1x) * u2x + (cLoc.z - p1z) * u2z
+  const latOnLeg2 = abs((cLoc.x - p1x) * -u2z + (cLoc.z - p1z) * u2x)
+
+  const shouldAdvance = isTurn
+    ? pastArc > 1.5 || (progOnLeg2 > 14 && latOnLeg2 < 12)
+    : progPastP1OnLeg1 > 6.0
+
+  if (shouldAdvance) {
+    cop.roamP0 = cop.roamP1
+    cop.roamP1 = cop.roamP2
+    cop.roamP2 = cop.roamP3
+    cop.roamP3 = pickNextRoamNode(sim, cop, cop.roamP1[0], cop.roamP1[1], cop.roamP2[0], cop.roamP2[1])
   }
 
   const res = analyzeTrajectory(sim, cop, patrolSpeed, false, wallScratch, obsScratch, false)

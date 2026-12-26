@@ -941,6 +941,11 @@ export class Simulation {
       cop.roleHold = 0
       cop.searchNodes = null
       cop.searchIdx = 0
+      cop.roamP0 = null
+      cop.roamP1 = null
+      cop.roamP2 = null
+      cop.roamP3 = null
+      cop.patrolSplineDir = 0
       cop.sirenMode = 'off'
       cop.stuckTimer = cop.reverseTimer = cop.reverseCooldown = cop.deadlockTimer = 0
     }
@@ -1584,15 +1589,16 @@ export class Simulation {
       cop.contact = Math.max(0, (cop.contact || 0) - dt)
       cop.dist = hypot(this.p.x - cop.x, this.p.z - cop.z)
 
-      // Smoothly throttle far patrolling (non-chasing) units beyond 280 m to 10 Hz to save CPU.
+      // Keep far patrolling 4-wheel real-physics cruisers at 60 Hz (max 1/60 s step) instead of 10 Hz
+      // so tire & yaw Euler integration never oscillates on distant 90-degree corners (5 cars = <0.02 ms/frame).
       let stepDt = dt
       if (!cop.chasing && cop.dist > 280 && cop.contact <= 0) {
         cop.farDt = (cop.farDt || 0) + dt
-        if (cop.farDt < 0.1 - 1e-6) continue
-        stepDt = Math.min(cop.farDt, 0.1)
+        if (cop.farDt < 1 / 60 - 1e-6) continue
+        stepDt = Math.min(cop.farDt, 1 / 60)
         cop.farDt = Math.max(0, cop.farDt - stepDt)
       } else if (cop.farDt) {
-        stepDt = Math.min(dt + cop.farDt, 0.1)
+        stepDt = Math.min(dt + cop.farDt, 1 / 60)
         cop.farDt = 0
       }
 
@@ -1618,14 +1624,19 @@ export class Simulation {
         action = inferPolicePolicy(this._policeFeatures) || expertPolicePolicy(this, cop, plan)
       }
 
-      // Orientation-aware wall-pin unsticking and J-turn recovery (ignore when boxing in a stopped player).
+      // Orientation-aware wall-pin unsticking and J-turn recovery (ignore when boxing in a stopped player
+      // or calmly yielding behind traffic on an open road during patrol).
       cop.reverseCooldown = Math.max(0, (cop.reverseCooldown || 0) - stepDt)
+      const yieldingPatrol =
+        !cop.chasing && plan.obsDist < 12 && plan.frontClear > 6.5 && abs(plan.headingErr) < 0.9
       const stuckNow = abs(cop.speed) < 2.2 && (!cop.chasing || plan.distToPlayer > 8.5) && cop.reverseTimer <= 0
+      const stuckThreshold = yieldingPatrol ? 3.2 : 0.65
       cop.stuckTimer = stuckNow ? cop.stuckTimer + stepDt : Math.max(0, cop.stuckTimer - stepDt * 2.5)
-      if (cop.stuckTimer > 0.6 && cop.reverseTimer <= 0 && cop.reverseCooldown <= 0) {
+      if (cop.stuckTimer > stuckThreshold && cop.reverseTimer <= 0 && cop.reverseCooldown <= 0) {
         cop.reverseTimer = 0.68
-        cop.reverseCooldown = 1.8
+        cop.reverseCooldown = 2.0
         cop.stuckTimer = 0
+        if (!cop.chasing) cop.roamP0 = null // re-sync forward street after backing off wall/deadlock
         cop.reverseSteer =
           plan.leftClear < 3.2
             ? -0.52
