@@ -11,6 +11,19 @@ export const POLICE_HIDDEN_DIM = 48
 export const POLICE_OUTPUT_DIM = 3
 export const POLICE_CRASH_THRESHOLD = 2 // > 2 crashes (i.e. 3rd crash) triggers pursuit
 export const POLICE_PURSUIT_SECONDS = 70
+export const POLICE_SEARCH_SECONDS = 22
+
+// Pre-allocated role assignment buffers for up to 5 chasing cruisers (zero GC churn at 120 Hz).
+const MAX_POLICE = 5
+const roleCostMat = new Float32Array(MAX_POLICE * MAX_POLICE)
+const roleCurAssign = new Int8Array(MAX_POLICE)
+const roleBestAssign = new Int8Array(MAX_POLICE)
+const roleWorkPerm = new Int8Array(MAX_POLICE)
+const roleUsed = new Uint8Array(MAX_POLICE)
+const ROLE_RETENTION_BONUS = 11.5
+const ROLE_HOLD_BONUS = 8.0
+const ROLE_SWITCH_MARGIN = 15.0
+const ROLE_HOLD_SECONDS = 0.75
 
 const POLICE_WHEELBASE = 2.76
 const SAMPLE_COUNT = 15
@@ -161,6 +174,334 @@ function isWallAt(city, x, z, margin = 0.25) {
   const dx = abs(lx - round(lx / city.sx) * city.sx)
   const dz = abs(gz - round(gz / city.sz) * city.sz)
   return dx > 9.2 - margin && dz > 9.2 - margin
+}
+
+// Check clear visual line-of-sight from a police cruiser to a world point (tx, tz) against city walls & tunnels.
+export function hasPoliceLineOfSight(sim, cop, tx, tz) {
+  if (!sim || sim.race || !sim.city || !cop || cop.hidden) return false
+  const city = sim.city
+  const dx = tx - cop.x,
+    dz = tz - cop.z
+  const dist = hypot(dx, dz)
+  const wet = clamp(sim.climate?.wet || 0, 0, 1)
+  const maxSight = 155 * (1 - 0.12 * wet)
+  if (dist > maxSight) return false
+
+  // Tunnel occlusion: if one end is inside a mountain tunnel and the other is outside (>28 m apart), sight is blocked.
+  const cOut = city.outside(cop.x, cop.z)
+  const tOut = city.outside(tx, tz)
+  if (dist > 28 && (cOut || tOut)) {
+    const cTun = cOut ? city.region.tunnel(city.region.nearest(cop.x, cop.z).s) : false
+    const tTun = tOut ? city.region.tunnel(city.region.nearest(tx, tz).s) : false
+    if (cTun !== tTun) return false
+  }
+  if (dist <= 6) return true
+
+  // On open mountain/bypass curves within visual road-arc distance on the same spline, avoid false occlusion on gentle sweeps
+  // (still blocked by tunnel occlusion above, distance > maxSight, or tight hairpins > 130 m).
+  const bothOut = cOut && tOut
+  const bothByp = !cOut && !tOut && city.bypass(cop.x, cop.z) && city.bypass(tx, tz)
+  if ((bothOut || bothByp) && dist < 130) {
+    const spl = bothOut ? city.region : city
+    const ds = abs(spl.nearest(tx, tz).s - spl.nearest(cop.x, cop.z).s)
+    if (ds < 135) return true
+  }
+
+  // Straight-line wall raycast checking solid city building blocks & canyon/outer walls.
+  const step = 3.2
+  const ux = dx / dist,
+    uz = dz / dist
+  for (let d = step; d < dist - 1.8; d += step) {
+    if (isWallAt(city, cop.x + ux * d, cop.z + uz * d, -0.35)) return false
+  }
+  return true
+}
+
+// Compute distinct nearby search intersections around a last-seen world coordinate for lost-sight search phase.
+function getSearchWaypoints(city, lastX, lastZ, lastYaw, roleIdx) {
+  const cLoc = city.local(lastX, lastZ)
+  const baseIx = clamp(round(cLoc.x / city.sx), -3, 3)
+  const baseIz = clamp(round(cLoc.z / city.sz), -3, 3)
+  const fx = sin(lastYaw),
+    fz = -cos(lastYaw)
+  const w1 = city.local(lastX + fx * 0.5, lastZ + fz * 0.5)
+  const lFx = w1.x - cLoc.x,
+    lFz = w1.z - cLoc.z
+  // Cardinal direction the player was last seen heading
+  let dIx = 0,
+    dIz = 0
+  if (abs(lFx) >= abs(lFz)) dIx = lFx >= 0 ? 1 : -1
+  else dIz = lFz >= 0 ? 1 : -1
+  const rIx = -dIz,
+    rIz = dIx
+
+  // Priority ordered candidate offsets: ahead along last heading, left/right cross streets, diagonal flank, behind.
+  const patterns = [
+    [
+      [dIx, dIz],
+      [dIx + rIx, dIz + rIz],
+      [rIx, rIz],
+      [0, 0],
+    ],
+    [
+      [2 * dIx, 2 * dIz],
+      [dIx - rIx, dIz - rIz],
+      [-rIx, -rIz],
+      [dIx, dIz],
+    ],
+    [
+      [rIx, rIz],
+      [dIx + rIx, dIz + rIz],
+      [-dIx, -dIz],
+      [0, 0],
+    ],
+    [
+      [-rIx, -rIz],
+      [dIx - rIx, dIz - rIz],
+      [-dIx, -dIz],
+      [0, 0],
+    ],
+    [
+      [-dIx, -dIz],
+      [-dIx + rIx, -dIz + rIz],
+      [-dIx - rIx, -dIz - rIz],
+      [dIx, dIz],
+    ],
+  ]
+  const pat = patterns[roleIdx % patterns.length]
+  const out = []
+  for (let i = 0; i < pat.length; i++) {
+    const ix = clamp(baseIx + pat[i][0], -3, 3)
+    const iz = clamp(baseIz + pat[i][1], -3, 3)
+    if (!out.some((q) => q[0] === ix && q[1] === iz)) out.push([ix, iz])
+  }
+  // Ensure at least 2 distinct nodes even at map corners.
+  if (out.length < 2) {
+    const altIx = baseIx > 0 ? baseIx - 1 : baseIx + 1
+    out.push([altIx, baseIz])
+  }
+  return out
+}
+
+// Road-aware, hysteresis-stabilized role assignment across active chasing cruisers (0=rear tail-blocker,
+// 1=front blocker chosen by who can get ahead along the roads, 2=left flank, 3=right flank, 4=rear-quarter/escape wedge).
+export function assignPoliceRoles(sim, chasingList, dt) {
+  const n = min(chasingList.length, MAX_POLICE)
+  if (n === 0) return 0
+
+  for (let i = 0; i < n; i++) {
+    chasingList[i].roleHold = max(0, (chasingList[i].roleHold || 0) - dt)
+  }
+
+  // While sight is lost, keep existing unique search roles stable to avoid thrashing search routes.
+  if (sim.wanted?.sightLost) {
+    roleUsed.fill(0)
+    let valid = true
+    for (let i = 0; i < n; i++) {
+      const r = chasingList[i].roleIdx
+      if (r == null || r < 0 || r >= n || roleUsed[r]) {
+        valid = false
+        break
+      }
+      roleUsed[r] = 1
+    }
+    if (!valid) {
+      for (let i = 0; i < n; i++) chasingList[i].roleIdx = i
+    }
+    return 0
+  }
+
+  if (n === 1) {
+    const prev = chasingList[0].roleIdx
+    chasingList[0].roleIdx = 0
+    return prev !== 0 ? 1 : 0
+  }
+
+  const p = sim.p
+  const city = sim.city
+  const pFx = sin(p.yaw),
+    pFz = -cos(p.yaw)
+  const pRx = cos(p.yaw),
+    pRz = sin(p.yaw)
+  const pSpeed = abs(p.speed || 0)
+  const pOut = city ? city.outside(p.x, p.z) : false
+  const pByp = city && !pOut ? city.bypass(p.x, p.z) : false
+  const pSpl = pOut ? city.region : pByp ? city : null
+  const pRef = pSpl ? pSpl.nearest(p.x, p.z) : null
+  const pAlign = pRef ? (cos(pRef.yaw - p.yaw) >= 0 ? 1 : -1) : 1
+  const pLoc = city && !pSpl ? city.local(p.x, p.z) : null
+  let pOnVert = true,
+    pDir = -1,
+    pIx = 0,
+    pIz = 0,
+    aheadIx = 0,
+    aheadIz = 0,
+    pDistToAhead = 0
+
+  if (pLoc) {
+    pIx = clamp(round(pLoc.x / city.sx), -3, 3)
+    pIz = clamp(round(pLoc.z / city.sz), -3, 3)
+    pOnVert = abs(pLoc.x - pIx * city.sx) <= abs(pLoc.z - pIz * city.sz)
+    const pW1 = city.local(p.x + pFx * 0.5, p.z + pFz * 0.5)
+    const pLFx = pW1.x - pLoc.x,
+      pLFz = pW1.z - pLoc.z
+    if (pOnVert) {
+      pDir = pLFz >= 0 ? 1 : -1
+      aheadIx = pIx
+      aheadIz = clamp(pDir > 0 ? ceil(pLoc.z / city.sz) : floor(pLoc.z / city.sz), -3, 3)
+      if (abs(aheadIz * city.sz - pLoc.z) < 12) aheadIz = clamp(aheadIz + pDir, -3, 3)
+      pDistToAhead = abs(aheadIz * city.sz - pLoc.z)
+    } else {
+      pDir = pLFx >= 0 ? 1 : -1
+      aheadIz = pIz
+      aheadIx = clamp(pDir > 0 ? ceil(pLoc.x / city.sx) : floor(pLoc.x / city.sx), -3, 3)
+      if (abs(aheadIx * city.sx - pLoc.x) < 12) aheadIx = clamp(aheadIx + pDir, -3, 3)
+      pDistToAhead = abs(aheadIx * city.sx - pLoc.x)
+    }
+  }
+
+  // Build exact road-aware cost matrix for every (cruiser i, role r).
+  for (let i = 0; i < n; i++) {
+    const c = chasingList[i]
+    const dx = c.x - p.x,
+      dz = c.z - p.z
+    const euclid = hypot(dx, dz)
+    const along = dx * pFx + dz * pFz
+    const lat = dx * pRx + dz * pRz
+    const cSpeed = abs(c.speed || 0)
+    const headingMatch = cos(c.yaw - p.yaw)
+
+    let roadDist = euclid
+    let roadAlong = along
+    let roadLat = lat
+    let roadAheadBonus = 0
+
+    if (pSpl && pRef) {
+      const cSameSpl = pOut ? city.outside(c.x, c.z) : city.bypass(c.x, c.z)
+      if (cSameSpl) {
+        const cRef = pSpl.nearest(c.x, c.z)
+        roadAlong = (cRef.s - pRef.s) * pAlign
+        roadDist = abs(roadAlong)
+        roadLat = (cRef.offset - pRef.offset) * pAlign
+        if (roadAlong > 1.5 && roadAlong < 85) {
+          // Already ahead on the same highway/mountain road!
+          roadAheadBonus = 52 - abs(roadAlong - 16) * 0.45 - (headingMatch < -0.2 ? 12 : 0)
+        } else if (roadAlong > -35 && cSpeed > pSpeed + 2.5) {
+          // Close behind and faster -> strong candidate to pull past and front-block
+          roadAheadBonus = clamp((cSpeed - pSpeed) * 2.4, 0, 18)
+        }
+      } else {
+        roadDist = euclid + 25
+      }
+    } else if (pLoc && city) {
+      const cOut = city.outside(c.x, c.z),
+        cByp = city.bypass(c.x, c.z)
+      if (!cOut && !cByp) {
+        const cLoc = city.local(c.x, c.z)
+        const sameCol = pOnVert && abs(cLoc.x - pIx * city.sx) < 10.5 && abs(pLoc.x - pIx * city.sx) < 10.5
+        const sameRow = !pOnVert && abs(cLoc.z - pIz * city.sz) < 10.5 && abs(pLoc.z - pIz * city.sz) < 10.5
+        if (sameCol || sameRow) {
+          roadAlong = sameCol ? (cLoc.z - pLoc.z) * pDir : (cLoc.x - pLoc.x) * pDir
+          roadDist = abs(roadAlong) + abs(lat) * 0.25
+          if (roadAlong > 1.5 && roadAlong < 85) {
+            // Already ahead of player on the exact same street!
+            roadAheadBonus = 55 - abs(roadAlong - 14) * 0.48 - (headingMatch < -0.2 ? 10 : 0)
+          } else if (roadAlong > -32 && cSpeed > pSpeed + 2.5) {
+            roadAheadBonus = clamp((cSpeed - pSpeed) * 2.4, 0, 18)
+          }
+        } else {
+          // Different street: check if cruiser can genuinely beat/meet player at the next intersection ahead along the roads!
+          const manhattan = abs(cLoc.x - pLoc.x) + abs(cLoc.z - pLoc.z)
+          roadDist = manhattan
+          const dCToAhead = abs(cLoc.x - aheadIx * city.sx) + abs(cLoc.z - aheadIz * city.sz)
+          if (dCToAhead <= pDistToAhead + 32 && dCToAhead < 130) {
+            roadAheadBonus = clamp(42 - max(0, dCToAhead - pDistToAhead) * 0.7, 10, 42)
+          }
+        }
+      } else {
+        roadDist = euclid + 30
+      }
+    }
+
+    // Clamp lateral flank bias to local road frame (never let Euclidean curve offset >38 m back scramble close roles!).
+    const flankLat = roadDist < 40 ? clamp(roadLat, -9, 9) : 0
+    // Monotonic roadDist slopes ensure closer cruisers get active close-in roles (0 -> 1 -> 2/3 -> 4),
+    // while roadAheadBonus strictly awards Front Blocker (Role 1) to whoever can get ahead along the roads!
+    const base = i * MAX_POLICE
+    // Role 0: Rear Tail-Blocker (closest unit trailing/closing on player's rear bumper)
+    roleCostMat[base + 0] = roadDist * 1.50 + max(0, roadAlong - 2) * 0.95 + abs(flankLat) * 0.35
+    // Role 1: Front Blocker (whoever can get ahead of player along the roads, else 2nd-closest fast pursuer)
+    roleCostMat[base + 1] = roadDist * 1.36 - roadAheadBonus
+    // Role 2: Left Flank Pin (prefer close unit already on player's LEFT side)
+    roleCostMat[base + 2] = roadDist * 1.18 + max(0, flankLat + 1.5) * 2.2
+    // Role 3: Right Flank Pin (prefer close unit already on player's RIGHT side)
+    roleCostMat[base + 3] = roadDist * 1.18 + max(0, 1.5 - flankLat) * 2.2
+    // Role 4: 5th Escape-Sealer (takes farthest cruiser to seal turns ahead or rear-quarter box)
+    roleCostMat[base + 4] = roadDist * 0.85
+  }
+
+  // Check if current role assignment is a valid bijection over 0..n-1.
+  roleUsed.fill(0)
+  let hasValidCur = true
+  let curRawCost = 0
+  for (let i = 0; i < n; i++) {
+    const r = chasingList[i].roleIdx
+    if (r == null || r < 0 || r >= n || roleUsed[r]) {
+      hasValidCur = false
+      break
+    }
+    roleUsed[r] = 1
+    roleCurAssign[i] = r
+    curRawCost += roleCostMat[i * MAX_POLICE + r]
+  }
+
+  // Exact min-cost permutation search over n! (<= 120) assignments with per-cruiser hysteresis retention bonus.
+  let bestHystCost = 1e18
+  let bestRawCost = 1e18
+  roleUsed.fill(0)
+
+  const dfs = (i, hystAcc, rawAcc) => {
+    if (hystAcc >= bestHystCost) return
+    if (i === n) {
+      bestHystCost = hystAcc
+      bestRawCost = rawAcc
+      for (let k = 0; k < n; k++) roleBestAssign[k] = roleWorkPerm[k]
+      return
+    }
+    const base = i * MAX_POLICE
+    const curR = hasValidCur ? roleCurAssign[i] : -1
+    const holdBonus = chasingList[i].roleHold > 0 ? ROLE_HOLD_BONUS : 0
+    for (let r = 0; r < n; r++) {
+      if (roleUsed[r]) continue
+      roleUsed[r] = 1
+      roleWorkPerm[i] = r
+      const raw = roleCostMat[base + r]
+      const hyst = raw - (r === curR ? ROLE_RETENTION_BONUS + holdBonus : 0)
+      dfs(i + 1, hystAcc + hyst, rawAcc + raw)
+      roleUsed[r] = 0
+    }
+  }
+  dfs(0, 0, 0)
+
+  // Apply global switch-margin gate so roles only change when clearly better!
+  if (hasValidCur) {
+    let diffCount = 0
+    for (let i = 0; i < n; i++) if (roleBestAssign[i] !== roleCurAssign[i]) diffCount++
+    if (diffCount === 0 || curRawCost - bestRawCost < ROLE_SWITCH_MARGIN * max(1, diffCount * 0.5)) {
+      return 0
+    }
+  }
+
+  let switches = 0
+  for (let i = 0; i < n; i++) {
+    const nextR = roleBestAssign[i]
+    if (chasingList[i].roleIdx !== nextR) {
+      chasingList[i].roleIdx = nextR
+      chasingList[i].roleHold = ROLE_HOLD_SECONDS
+      switches++
+    }
+  }
+  return switches
 }
 
 // Fast zero-allocation wall raycast with 2-step binary refinement.
@@ -587,10 +928,11 @@ function analyzeTrajectory(sim, cop, baseSpeedCap, chasing, walls, obs, inTunnel
 
   const wet = inTunnel ? 0 : clamp(sim.climate?.wet || 0, 0, 1)
   const gradeSlipScale = 1 - min(0.12, abs(cop.grade || 0) * 1.1)
-  const aLat = (chasing ? 8.1 : 6.4) * (1 - 0.145 * wet) * gradeSlipScale
+  const onMountain = !sim.race && sim.city && sim.city.outside(cop.x, cop.z)
+  const aLat = (chasing ? (onMountain ? 7.6 : 8.1) : 6.4) * (1 - 0.16 * wet) * gradeSlipScale
   // Downhill grade (cop.grade < 0) reduces net braking deceleration; uphill increases it.
   const gradeTerm = 9.81 * clamp(cop.grade || 0, -0.22, 0.12)
-  const aBrake = max(4.2, (chasing ? 7.5 : 5.4) * (1 - 0.145 * wet) + gradeTerm)
+  const aBrake = max(4.2, (chasing ? (onMountain ? 7.1 : 7.5) : 5.4) * (1 - 0.16 * wet) + gradeTerm)
 
   let speedEnv = baseSpeedCap
   let turnNear = 0,
@@ -684,7 +1026,7 @@ function analyzeTrajectory(sim, cop, baseSpeedCap, chasing, walls, obs, inTunnel
   const crossErr = clamp((sampX[0] - cop.x) * rx + (sampZ[0] - cop.z) * rz, -14, 14)
 
   // Wall-aware traffic avoidance & IDM-style safe yielding!
-  if (!sim.race && obs.obsDist < 28 && abs(obs.obsLat) < 2.6) {
+  if (!sim.race && obs.obsDist < 34 && abs(obs.obsLat) < 2.6) {
     if (!chasing) {
       // Calm patrol: yield smoothly in-lane behind player/traffic/other cruisers.
       if (obs.inLaneGap < 26) {
@@ -695,37 +1037,43 @@ function analyzeTrajectory(sim, cop, baseSpeedCap, chasing, walls, obs, inTunnel
       }
       // Only gently edge around completely stopped obstacle if huge clearance exists.
       if (obs.inLaneGap < 14 && obs.inLaneLeadSpeed < 1.5 && abs(turnNear) < 0.25) {
-        const canL = walls.leftClear > 4.8 && walls.frontLeftClear > 14 && !obs.leftBlocked
-        const canR = walls.rightClear > 4.8 && walls.frontRightClear > 14 && !obs.rightBlocked
+        const canL = walls.leftClear > 4.6 && walls.frontLeftClear > 14 && !obs.leftBlocked
+        const canR = walls.rightClear > 4.6 && walls.frontRightClear > 14 && !obs.rightBlocked
         if (canL && (!canR || obs.obsLat >= 0)) {
-          goalX -= rx * 2.2
-          goalZ -= rz * 2.2
+          goalX -= rx * 2.4
+          goalZ -= rz * 2.4
         } else if (canR) {
-          goalX += rx * 2.2
-          goalZ += rz * 2.2
+          goalX += rx * 2.4
+          goalZ += rz * 2.4
         }
       }
     } else {
-      // Active pursuit: dodge laterally ONLY into verified wall-clear & car-clear space, else brake cleanly!
-      const canL = walls.leftClear > 4.2 && walls.frontLeftClear > 13 && !obs.leftBlocked
-      const canR = walls.rightClear > 4.2 && walls.frontRightClear > 13 && !obs.rightBlocked
+      // Active pursuit: tight city formation dodge (< 22 m) extending smoothly to 34 m ONLY at high highway/mountain speeds (> 26 m/s)
+      // with controlled high-speed closing trim so cruisers pass slower traffic cleanly without weaving wide in convoys!
+      const canL = walls.leftClear > 4.0 && walls.frontLeftClear > 12 && !obs.leftBlocked
+      const canR = walls.rightClear > 4.0 && walls.frontRightClear > 12 && !obs.rightBlocked
       let dodge = 0
       if (obs.obsLat >= 0) {
-        if (canL) dodge = -min(2.2, max(0.6, walls.leftClear - 3.0))
-        else if (canR) dodge = min(2.2, max(0.6, walls.rightClear - 3.0))
+        if (canL) dodge = -min(2.3, max(0.85, walls.leftClear - 2.6))
+        else if (canR) dodge = min(2.3, max(0.85, walls.rightClear - 2.6))
       } else {
-        if (canR) dodge = min(2.2, max(0.6, walls.rightClear - 3.0))
-        else if (canL) dodge = -min(2.2, max(0.6, walls.leftClear - 3.0))
+        if (canR) dodge = min(2.3, max(0.85, walls.rightClear - 2.6))
+        else if (canL) dodge = -min(2.3, max(0.85, walls.leftClear - 2.6))
       }
-      if (dodge !== 0 && obs.obsDist < 22) {
-        const urgency = clamp((22 - obs.obsDist) / 14, 0.35, 1)
+      const dodgeRange = speed > 26 ? 34 : 21
+      if (dodge !== 0 && obs.obsDist < dodgeRange && obs.obsClosing > 1.0) {
+        const hiSpdScale = speed > 31 && wet > 0.4 ? clamp(1 - (speed - 31) / 22, 0.55, 1) : 1
+        const urgency = clamp((dodgeRange - obs.obsDist) / (speed > 26 ? 20 : 14), 0, 1) * hiSpdScale
         goalX += rx * dodge * urgency
         goalZ += rz * dodge * urgency
-        // Trim speed slightly during tight traffic weave so car doesn't wash wide into a wall.
-        if (obs.obsDist < 12) speedEnv = min(speedEnv, max(10, speedEnv * 0.82))
-      } else if (obs.inLaneGap < 20) {
-        // Boxed in (walls or traffic on both sides): brake smoothly behind the blocking vehicle.
-        const vFollow = max(1.5, obs.inLaneLeadSpeed + (obs.inLaneGap - 5.5) * 0.85)
+        if (speed > 28 && obs.obsDist < 28 && obs.obsClosing > (wet > 0.4 ? 6.5 : 10)) {
+          speedEnv = min(speedEnv, max(22, 34 - 5 * wet))
+        } else if (obs.obsDist < 12 && obs.obsClosing > 5) {
+          speedEnv = min(speedEnv, max(12, speedEnv * 0.84))
+        }
+      } else if (obs.inLaneGap < 18 && obs.obsClosing > 2) {
+        // Truly boxed in behind a slower obstacle: brake cleanly instead of ramming inside it.
+        const vFollow = max(1.5, max(0, obs.inLaneLeadSpeed) + (obs.inLaneGap - 4.5) * 0.9)
         speedEnv = min(speedEnv, vFollow)
       }
     }
@@ -817,24 +1165,85 @@ function pickStartGridNode(city, cop, cLocX, cLocZ, goalIx, goalIz) {
   return { startIx, startIz, cIx, cIz, onVert, lFx, lFz }
 }
 
-// High-level road-aware pursuit planner with multi-unit surround tactics (Free Roam city, bypass & mountain).
-// roleIdx: 0 = tail pursuer, 1 = front blocker, 2 = left flank pin, 3 = right flank pin, 4 = ahead intercept.
+// High-level road-aware pursuit planner with multi-unit 360-degree surround tactics and lost-sight search
+// (Free Roam city, bypass & mountain). Planner only — police neural network architecture stays strictly 20->48->48->3.
+// roleIdx: 0 = rear tail-blocker, 1 = front blocker, 2 = left flank pin, 3 = right flank pin, 4 = rear-quarter/ahead wedge.
 export function computePursuitPlan(sim, cop, roleIdx = 0) {
   const p = sim.p
-  const dxP = p.x - cop.x,
-    dzP = p.z - cop.z
-  const distToPlayer = hypot(dxP, dzP)
+  const wanted = sim.wanted
+  const sightLost = !!(wanted && wanted.sightLost)
+  const searchPhase = wanted?.searchPhase || 'chase'
+
+  // Determine planner target coordinates: live player when visible, or last-seen / nearby search intersection when sight is lost.
+  let tgtX = p.x,
+    tgtZ = p.z,
+    tgtYaw = p.yaw,
+    tgtSpeed = p.speed || 0,
+    tgtSide = p.side || 0
+
+  if (sightLost && !sim.race && sim.city) {
+    const city = sim.city
+    const lastX = wanted.lastSeenX ?? p.x
+    const lastZ = wanted.lastSeenZ ?? p.z
+    const lastYaw = wanted.lastSeenYaw ?? p.yaw
+    tgtYaw = lastYaw
+    tgtSpeed = 0
+    tgtSide = 0
+
+    if (searchPhase === 'search') {
+      const lastOut = city.outside(lastX, lastZ)
+      const lastByp = !lastOut && city.bypass(lastX, lastZ)
+      if (lastOut || lastByp) {
+        const spl = lastOut ? city.region : city
+        const ref = spl.nearest(lastX, lastZ)
+        // Push forward along last-seen travel direction first (never force sudden 180 U-turns on mountain hairpins).
+        const fwdAlign = cos(ref.yaw - lastYaw) >= 0 ? 1 : -1
+        const dirSign = roleIdx === 4 && (wanted.searchTimer || 0) > 8 ? -fwdAlign : fwdAlign
+        const sTarget = clamp(ref.s + dirSign * (140 + roleIdx * 55), 8, spl.length - 8)
+        const sp = spl.at(sTarget, 0)
+        tgtX = sp.x
+        tgtZ = sp.z
+      } else {
+        if (!cop.searchNodes || cop.searchBaseX !== lastX || cop.searchBaseZ !== lastZ || cop.searchRole !== roleIdx) {
+          cop.searchNodes = getSearchWaypoints(city, lastX, lastZ, lastYaw, roleIdx)
+          cop.searchIdx = 0
+          cop.searchBaseX = lastX
+          cop.searchBaseZ = lastZ
+          cop.searchRole = roleIdx
+        }
+        const nodes = cop.searchNodes
+        let curNode = nodes[cop.searchIdx % nodes.length]
+        let wp = city.world(curNode[0] * city.sx, curNode[1] * city.sz)
+        if (hypot(wp.x - cop.x, wp.z - cop.z) < 22) {
+          cop.searchIdx = (cop.searchIdx + 1) % nodes.length
+          curNode = nodes[cop.searchIdx]
+          wp = city.world(curNode[0] * city.sx, curNode[1] * city.sz)
+        }
+        tgtX = wp.x
+        tgtZ = wp.z
+      }
+    } else {
+      // 'investigate': drive straight to last seen position
+      tgtX = lastX
+      tgtZ = lastZ
+    }
+  }
+
+  const dxP = tgtX - cop.x,
+    dzP = tgtZ - cop.z
+  const distToPlayer = hypot(p.x - cop.x, p.z - cop.z)
+  const distToTarget = hypot(dxP, dzP)
   const fx = sin(cop.yaw),
     fz = -cos(cop.yaw)
-  const pFx = sin(p.yaw),
-    pFz = -cos(p.yaw)
-  const pRx = cos(p.yaw),
-    pRz = sin(p.yaw)
-  const pVx = pFx * p.speed + pRx * (p.side || 0)
-  const pVz = pFz * p.speed + pRz * (p.side || 0)
+  const pFx = sin(tgtYaw),
+    pFz = -cos(tgtYaw)
+  const pRx = cos(tgtYaw),
+    pRz = sin(tgtYaw)
+  const pVx = pFx * tgtSpeed + pRx * tgtSide
+  const pVz = pFz * tgtSpeed + pRz * tgtSide
   const cVx = fx * cop.speed + cos(cop.yaw) * (cop.side || 0)
   const cVz = fz * cop.speed + sin(cop.yaw) * (cop.side || 0)
-  const invD = 1 / max(1, distToPlayer)
+  const invD = 1 / max(1, distToTarget)
   const closingSpeed = ((cVx - pVx) * dxP + (cVz - pVz) * dzP) * invD
 
   probeWallRays(wallScratch, sim, cop)
@@ -854,97 +1263,141 @@ export function computePursuitPlan(sim, cop, roleIdx = 0) {
     return res
   }
 
-  // Road-projected surround offsets (strictly projected along roads/splines, never into walls!).
+  // Advanced 5-unit all-side surround offsets (front + back + left + right + 5th rear-quarter/ahead wedge),
+  // strictly projected along roads/splines (never into walls) and disabled during lost-sight search.
+  // NOTE: Rear-blocking roles (0 and close-range 4) NEVER use negative roleFwd in aimZ/sAim (which would flip
+  // travel direction backwards when closing inside 6 m!); instead they pursue forward and speed-lock behind the rear bumper!
   let roleFwd = 0,
     roleLat = 0,
-    roleSpeedBoost = 0
-  if (distToPlayer < 65) {
-    if (roleIdx === 1) {
-      roleFwd = 13 + clamp(abs(p.speed) * 0.35, 0, 12)
-      roleSpeedBoost = 7
-    } else if (roleIdx === 2) {
-      roleFwd = 1.5
-      roleLat = -2.45
-      roleSpeedBoost = 5
-    } else if (roleIdx === 3) {
-      roleFwd = 1.5
-      roleLat = 2.45
-      roleSpeedBoost = 5
-    } else if (roleIdx === 4) {
-      roleFwd = 22 + clamp(abs(p.speed) * 0.45, 0, 18)
+    roleSpeedBoost = 0,
+    rearPinRole = false
+  if (!sightLost && distToTarget < 65) {
+    if (roleIdx === 0) {
+      // Role 0: Rear Tail-Blocker — close fast and lock onto player's rear bumper to block reverse escape!
+      roleFwd = 0
+      roleLat = 0
+      roleSpeedBoost = 6
+      rearPinRole = true
+    } else if (roleIdx === 1) {
+      // Role 1: Front Blocker — sprint ahead along road and box player's nose!
+      roleFwd = 11 + clamp(abs(tgtSpeed) * 0.35, 0, 12)
       roleSpeedBoost = 8
+    } else if (roleIdx === 2) {
+      // Role 2: Left Flank Pin — seal player's left door inside safe lane bounds!
+      roleFwd = 0.8
+      roleLat = -2.25
+      roleSpeedBoost = 6
+    } else if (roleIdx === 3) {
+      // Role 3: Right Flank Pin — seal player's right door inside safe lane bounds!
+      roleFwd = 0.8
+      roleLat = 2.25
+      roleSpeedBoost = 6
+    } else if (roleIdx === 4) {
+      // Role 4: Dual-mode 5th cruiser — cut off turns ahead when player is fast, or seal rear-quarter diagonal gap when boxing in!
+      if (abs(tgtSpeed) <= 12 && distToTarget <= 26) {
+        roleFwd = 0
+        roleLat = (cop.x - tgtX) * pRx + (cop.z - tgtZ) * pRz >= 0 ? 2.35 : -2.35
+        roleSpeedBoost = 5
+        rearPinRole = true
+      } else {
+        roleFwd = 19 + clamp(abs(tgtSpeed) * 0.42, 0, 16)
+        roleSpeedBoost = 8
+      }
     }
   }
 
   const city = sim.city
   const cOut = city.outside(cop.x, cop.z),
-    pOut = city.outside(p.x, p.z)
+    pOut = city.outside(tgtX, tgtZ)
   const cByp = city.bypass(cop.x, cop.z),
-    pByp = city.bypass(p.x, p.z)
+    pByp = city.bypass(tgtX, tgtZ)
   let inTunnel = false
-  let baseSpeedCap = 46
+  let baseSpeedCap = sightLost ? (searchPhase === 'search' ? 28 : 40) : 46
 
   if (cOut) {
     const cRef = city.region.nearest(cop.x, cop.z)
     inTunnel = !!city.region.tunnel(cRef.s)
     if (pOut) {
-      const pRef = city.region.nearest(p.x, p.z)
-      const pAlign = cos(pRef.yaw - p.yaw) >= 0 ? 1 : -1
+      const pRef = city.region.nearest(tgtX, tgtZ)
+      const pAlign = cos(pRef.yaw - tgtYaw) >= 0 ? 1 : -1
+      const cAlign = cos(cRef.yaw - cop.yaw) >= 0 ? 1 : -1
       const sAim = clamp(pRef.s + roleFwd * pAlign, 4, city.region.length - 4)
-      const dir = sAim >= cRef.s ? 1 : -1
+      const pAhead = (cRef.s - pRef.s) * pAlign
+      let dir = sAim >= cRef.s ? 1 : -1
+      let splineBlockCap = 99
+      if (!sightLost && dir !== cAlign && cop.speed > 10 && pAhead > 0 && pAhead < 75 && cAlign === pAlign && abs(tgtSpeed) > 3.5) {
+        // Overshot sAim while moving fast ahead of player on mountain pass: hold forward line & ease off instead of 140 km/h U-turn!
+        dir = pAlign
+        splineBlockCap = max(8, abs(tgtSpeed) * 0.72)
+      }
       const latSign = dir * pAlign
-      const tgtOff = abs(pRef.s - cRef.s) < 55 ? clamp(pRef.offset + roleLat * latSign, -5.8, 5.8) : 0
+      const tgtOff = !sightLost && abs(pRef.s - cRef.s) < 30 ? clamp(pRef.offset + roleLat * latSign, -5.2, 5.2) : 0
       sampleSplinePath(city, city.region, cRef.s, dir, cRef.offset, tgtOff, -3, 0, true)
-      baseSpeedCap = 50 + roleSpeedBoost * 0.4
+      const mtnWet = inTunnel ? 0 : clamp(sim.climate?.wet || 0, 0, 1)
+      baseSpeedCap = min(
+        splineBlockCap,
+        sightLost ? (searchPhase === 'search' ? 35 : 44) : 46.5 - 4.8 * mtnWet + roleSpeedBoost * 0.35,
+      )
     } else {
-      // Exit mountain pass via closest gateway toward player, smoothly continuing onto city grid!
+      // Exit mountain pass via closest gateway toward target, smoothly continuing onto city grid!
       const a0 = city.region.at(0),
         a1 = city.region.at(city.region.length)
-      const exitNorth = hypot(a0.x - p.x, a0.z - p.z) <= hypot(a1.x - p.x, a1.z - p.z)
+      const exitNorth = hypot(a0.x - tgtX, a0.z - tgtZ) <= hypot(a1.x - tgtX, a1.z - tgtZ)
       const dir = exitNorth ? -1 : 1
       let gIx = 0,
         gIz = 0
       if (pByp) {
-        const pRef = city.nearest(p.x, p.z)
+        const pRef = city.nearest(tgtX, tgtZ)
         gIx = 3
         gIz = pRef.s < city.length * 0.5 ? -1 : 1
       } else {
-        const pLoc = city.local(p.x, p.z)
+        const pLoc = city.local(tgtX, tgtZ)
         gIx = clamp(round(pLoc.x / city.sx), -3, 3)
         gIz = clamp(round(pLoc.z / city.sz), -3, 3)
       }
       sampleSplinePath(city, city.region, cRef.s, dir, cRef.offset, 0, gIx, gIz, true)
-      baseSpeedCap = 46
+      baseSpeedCap = sightLost ? 42 : 46
     }
   } else if (cByp) {
     const cRef = city.nearest(cop.x, cop.z)
     if (pByp) {
-      const pRef = city.nearest(p.x, p.z)
-      const pAlign = cos(pRef.yaw - p.yaw) >= 0 ? 1 : -1
+      const pRef = city.nearest(tgtX, tgtZ)
+      const pAlign = cos(pRef.yaw - tgtYaw) >= 0 ? 1 : -1
+      const cAlign = cos(cRef.yaw - cop.yaw) >= 0 ? 1 : -1
       const sAim = clamp(pRef.s + roleFwd * pAlign, 4, city.length - 4)
-      const dir = sAim >= cRef.s ? 1 : -1
+      const pAhead = (cRef.s - pRef.s) * pAlign
+      let dir = sAim >= cRef.s ? 1 : -1
+      let splineBlockCap = 99
+      if (!sightLost && dir !== cAlign && cop.speed > 10 && pAhead > 0 && pAhead < 75 && cAlign === pAlign && abs(tgtSpeed) > 3.5) {
+        // Overshot sAim while moving fast ahead of player on coastal bypass: hold forward line & ease off instead of high-speed U-turn!
+        dir = pAlign
+        splineBlockCap = max(8, abs(tgtSpeed) * 0.72)
+      }
       const latSign = dir * pAlign
-      const tgtOff = abs(pRef.s - cRef.s) < 55 ? clamp(pRef.offset + roleLat * latSign, -5.8, 5.8) : 0
+      const tgtOff = !sightLost && abs(pRef.s - cRef.s) < 55 ? clamp(pRef.offset + roleLat * latSign, -5.8, 5.8) : 0
       sampleSplinePath(city, city, cRef.s, dir, cRef.offset, tgtOff, 3, 0, false)
-      baseSpeedCap = 48 + roleSpeedBoost * 0.4
+      baseSpeedCap = min(
+        splineBlockCap,
+        sightLost ? (searchPhase === 'search' ? 36 : 46) : 50 + roleSpeedBoost * 0.4,
+      )
     } else {
       const a0 = city.at(0),
         a1 = city.at(city.length)
-      const exitNorth = hypot(a0.x - p.x, a0.z - p.z) <= hypot(a1.x - p.x, a1.z - p.z)
+      const exitNorth = hypot(a0.x - tgtX, a0.z - tgtZ) <= hypot(a1.x - tgtX, a1.z - tgtZ)
       const dir = exitNorth ? -1 : 1
       let gIx = 0,
         gIz = 0
       if (pOut) {
-        const pRef = city.region.nearest(p.x, p.z)
+        const pRef = city.region.nearest(tgtX, tgtZ)
         gIx = -3
         gIz = pRef.s < city.region.length * 0.5 ? -1 : 1
       } else {
-        const pLoc = city.local(p.x, p.z)
+        const pLoc = city.local(tgtX, tgtZ)
         gIx = clamp(round(pLoc.x / city.sx), -3, 3)
         gIz = clamp(round(pLoc.z / city.sz), -3, 3)
       }
       sampleSplinePath(city, city, cRef.s, dir, cRef.offset, 0, gIx, gIz, false)
-      baseSpeedCap = 46
+      baseSpeedCap = sightLost ? 42 : 46
     }
   } else {
     // Cop is inside the 7x7 city street grid!
@@ -958,7 +1411,7 @@ export function computePursuitPlan(sim, cop, roleIdx = 0) {
       pLocZ = 0
 
     if (pOut) {
-      const pRef = city.region.nearest(p.x, p.z)
+      const pRef = city.region.nearest(tgtX, tgtZ)
       const northGw = pRef.s < city.region.length * 0.5
       gIx = -3
       gIz = northGw ? -1 : 1
@@ -968,7 +1421,7 @@ export function computePursuitPlan(sim, cop, roleIdx = 0) {
       exitStartS = northGw ? 0 : city.region.length
       exitDir = northGw ? 1 : -1
     } else if (pByp) {
-      const pRef = city.nearest(p.x, p.z)
+      const pRef = city.nearest(tgtX, tgtZ)
       const northGw = pRef.s < city.length * 0.5
       gIx = 3
       gIz = northGw ? -1 : 1
@@ -978,7 +1431,7 @@ export function computePursuitPlan(sim, cop, roleIdx = 0) {
       exitStartS = northGw ? 0 : city.length
       exitDir = northGw ? 1 : -1
     } else {
-      const pLoc = city.local(p.x, p.z)
+      const pLoc = city.local(tgtX, tgtZ)
       pLocX = clamp(pLoc.x, -city.X + 2, city.X - 2)
       pLocZ = clamp(pLoc.z, -city.Z + 2, city.Z - 2)
       gIx = clamp(round(pLocX / city.sx), -3, 3)
@@ -992,19 +1445,16 @@ export function computePursuitPlan(sim, cop, roleIdx = 0) {
     let sameRow =
       !pOut && !pByp && abs(cLoc.z - cIz * city.sz) < 9.0 && abs(pLocZ - cIz * city.sz) < 9.0
 
-    // Check cop's current local heading so fast cops never flip 180 mid-block on same street,
-    // and front blockers ahead of a moving player keep rolling forward to box them instead of U-turning!
     const cW1 = city.local(cop.x + fx * 0.5, cop.z + fz * 0.5)
     const cLFx = cW1.x - cLoc.x,
       cLFz = cW1.z - cLoc.z
     let blockSlowCap = 99
 
-    // Check if cop is heading straight out a gateway onto bypass/mountain!
     const nearGateway =
       exitSpline && abs(cLoc.x - gIx * city.sx) < 14 && abs(cLoc.z - gIz * city.sz) < 12
 
     if (!nearGateway && (sameCol || sameRow)) {
-      const pW1 = city.local(p.x + pFx * 0.5, p.z + pFz * 0.5)
+      const pW1 = city.local(tgtX + pFx * 0.5, tgtZ + pFz * 0.5)
       const pLFx = pW1.x - pLocX,
         pLFz = pW1.z - pLocZ
       if (sameCol) {
@@ -1013,25 +1463,26 @@ export function computePursuitPlan(sim, cop, roleIdx = 0) {
         const aimZ = clamp(pLocZ + pDirZ * roleFwd, -city.Z + 4, city.Z - 4)
         let travelDirZ = aimZ >= cLoc.z ? 1 : -1
         const aheadOfPlayer = (cLoc.z - pLocZ) * pDirZ
-        if (aheadOfPlayer > -2 && aheadOfPlayer < 42 && cDirZ === pDirZ && abs(p.speed) > 4) {
-          // Cop is ahead of a moving player in the same direction: keep driving forward and brake-check to box!
+        if (!sightLost && aheadOfPlayer > -2.0 && aheadOfPlayer < 42 && cDirZ === pDirZ && abs(tgtSpeed) > 3.5) {
+          // Ahead of a moving player in same direction: hold forward line and brake-check to box nose!
           travelDirZ = pDirZ
-          blockSlowCap = max(4, abs(p.speed) * (aheadOfPlayer > 14 ? 0.52 : 0.72))
+          blockSlowCap = max(3, abs(tgtSpeed) * (aheadOfPlayer > 13 ? 0.5 : 0.7))
         } else if (
           travelDirZ !== cDirZ &&
           cop.speed > 5.0 &&
           abs(cLoc.z - cIz * city.sz) > 14 &&
           abs(cLoc.z) < city.Z - 20 &&
-          !(distToPlayer < 24 && abs(p.speed) < 3)
+          !(distToTarget < 24 && abs(tgtSpeed) < 3)
         ) {
-          // Moving opposite to player mid-block: route smoothly around the next intersection instead of narrow 3-point U-turn!
           sameCol = false
         }
         if (sameCol) {
           const pOffFromCenter = pLocX - cIx * city.sx
           const tgtCenterX =
             cIx * city.sx +
-            (distToPlayer < 48 ? clamp(pOffFromCenter + roleLat * (pDirZ < 0 ? 1 : -1), -5.8, 5.8) : 0)
+            (!sightLost && distToTarget < 48
+              ? clamp(pOffFromCenter + roleLat * (pDirZ < 0 ? 1 : -1), -5.8, 5.8)
+              : 0)
           const latFromCol = (tgtCenterX - cIx * city.sx) * -travelDirZ
           const endZ = travelDirZ > 0 ? city.Z : -city.Z
           const turnInX = cIx > 0 ? -1 : cIx < 0 ? 1 : pLocX >= cIx * city.sx ? 1 : -1
@@ -1062,15 +1513,15 @@ export function computePursuitPlan(sim, cop, roleIdx = 0) {
         const aimX = clamp(pLocX + pDirX * roleFwd, -city.X + 4, city.X - 4)
         let travelDirX = aimX >= cLoc.x ? 1 : -1
         const aheadOfPlayer = (cLoc.x - pLocX) * pDirX
-        if (aheadOfPlayer > -2 && aheadOfPlayer < 42 && cDirX === pDirX && abs(p.speed) > 4) {
+        if (!sightLost && aheadOfPlayer > -2.0 && aheadOfPlayer < 42 && cDirX === pDirX && abs(tgtSpeed) > 3.5) {
           travelDirX = pDirX
-          blockSlowCap = max(4, abs(p.speed) * (aheadOfPlayer > 14 ? 0.52 : 0.72))
+          blockSlowCap = max(3, abs(tgtSpeed) * (aheadOfPlayer > 13 ? 0.5 : 0.7))
         } else if (
           travelDirX !== cDirX &&
           cop.speed > 5.0 &&
           abs(cLoc.x - cIx * city.sx) > 14 &&
           abs(cLoc.x) < city.X - 20 &&
-          !(distToPlayer < 24 && abs(p.speed) < 3)
+          !(distToTarget < 24 && abs(tgtSpeed) < 3)
         ) {
           sameRow = false
         }
@@ -1078,7 +1529,9 @@ export function computePursuitPlan(sim, cop, roleIdx = 0) {
           const pOffFromCenter = pLocZ - cIz * city.sz
           const tgtCenterZ =
             cIz * city.sz +
-            (distToPlayer < 48 ? clamp(pOffFromCenter + roleLat * (pDirX > 0 ? 1 : -1), -5.8, 5.8) : 0)
+            (!sightLost && distToTarget < 48
+              ? clamp(pOffFromCenter + roleLat * (pDirX > 0 ? 1 : -1), -5.8, 5.8)
+              : 0)
           const latFromRow = (tgtCenterZ - cIz * city.sz) * travelDirX
           const endX = travelDirX > 0 ? city.X : -city.X
           const turnInZ = cIz > 0 ? -1 : cIz < 0 ? 1 : pLocZ >= cIz * city.sz ? 1 : -1
@@ -1271,19 +1724,34 @@ export function computePursuitPlan(sim, cop, roleIdx = 0) {
     }
 
     // Dynamic pursuit straight-line speed cap (always further limited by cornering/braking envelope in analyzeTrajectory).
-    baseSpeedCap =
-      distToPlayer > 65
-        ? 38 + roleSpeedBoost * 0.45
-        : distToPlayer > 22
-          ? min(38, max(24, abs(p.speed) + 7 + roleSpeedBoost * 0.45))
-          : min(32, max(16, abs(p.speed) + 4 + roleSpeedBoost * 0.35))
-    baseSpeedCap = min(baseSpeedCap, blockSlowCap)
+    if (sightLost) {
+      baseSpeedCap = searchPhase === 'search' ? 28 : 38
+    } else {
+      baseSpeedCap =
+        distToTarget > 65
+          ? 38 + roleSpeedBoost * 0.45
+          : distToTarget > 22
+            ? min(38, max(24, abs(tgtSpeed) + 7 + roleSpeedBoost * 0.45))
+            : min(32, max(16, abs(tgtSpeed) + 4 + roleSpeedBoost * 0.35))
+      baseSpeedCap = min(baseSpeedCap, blockSlowCap)
 
-    // Front blocker smoothly brake-checks once cleanly ahead of the player to box them in.
-    if (roleIdx === 1 && distToPlayer < 16) {
-      const pAhead = (cop.x - p.x) * pFx + (cop.z - p.z) * pFz
-      if (pAhead > 4 && pAhead < 14 && abs((cop.x - p.x) * pRx + (cop.z - p.z) * pRz) < 3.4) {
-        baseSpeedCap = min(baseSpeedCap, max(3, abs(p.speed) * 0.55))
+      // Front blocker smoothly brake-checks once cleanly ahead of the player to box nose!
+      if (roleIdx === 1 && distToTarget < 18) {
+        const pAhead = (cop.x - tgtX) * pFx + (cop.z - tgtZ) * pFz
+        if (pAhead > 3.5 && pAhead < 16 && abs((cop.x - tgtX) * pRx + (cop.z - tgtZ) * pRz) < 3.6) {
+          baseSpeedCap = min(baseSpeedCap, max(2.5, abs(tgtSpeed) * 0.45))
+        }
+      }
+      // Rear tail-blocker / rear-quarter pin closes tightly onto the player's rear bumper when player slows
+      // or tries to reverse, sealing the rear without holding back during high-speed pursuit!
+      if (rearPinRole && distToTarget < 9 && abs(tgtSpeed) < 10) {
+        const pAhead = (cop.x - tgtX) * pFx + (cop.z - tgtZ) * pFz
+        const pLat = abs((cop.x - tgtX) * pRx + (cop.z - tgtZ) * pRz)
+        if (pAhead < -2.0 && pAhead > -8.5 && pLat < 3.2) {
+          const gapBehind = -pAhead
+          const pinTargetV = max(0, abs(tgtSpeed) + (gapBehind - 4.7) * 1.6)
+          baseSpeedCap = min(baseSpeedCap, max(2.0, pinTargetV))
+        }
       }
     }
   }
@@ -1302,7 +1770,7 @@ export function computePatrolPlan(sim, cop) {
   probeWallRays(wallScratch, sim, cop)
   probeObstacles(obsScratch, sim, cop, true)
 
-  const laneOff = (sim.track.id === 'tokyo' ? -1 : 1) * 3.6
+  const laneOff = (sim.track.id === 'tokyo' ? -1 : 1) * 3.45
   const patrolSpeed = cop.patrolSpeed || 13.5
 
   // Support explicit spline patrol loops (e.g. coastal bypass / mountain pass patrol episodes) OR return-to-city after chase!

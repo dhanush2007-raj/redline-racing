@@ -10,14 +10,17 @@ import { extractRivalFeatures, inferSmartRival, expertRivalPolicy, RIVAL_INPUT_D
 import {
   computePursuitPlan,
   computePatrolPlan,
+  assignPoliceRoles,
+  hasPoliceLineOfSight,
   extractPoliceFeatures,
   inferPolicePolicy,
   expertPolicePolicy,
   POLICE_INPUT_DIM,
   POLICE_CRASH_THRESHOLD,
   POLICE_PURSUIT_SECONDS,
+  POLICE_SEARCH_SECONDS,
 } from './police-ai.js'
-export { POLICE_CRASH_THRESHOLD, POLICE_PURSUIT_SECONDS }
+export { POLICE_CRASH_THRESHOLD, POLICE_PURSUIT_SECONDS, POLICE_SEARCH_SECONDS }
 import { CatmullRomCurve3, Vector3 } from './vendor/three.module.min.js'
 export const clamp = (v, a, b) => Math.max(a, Math.min(v, b))
 export const wrap = (v, n) => ((v % n) + n) % n
@@ -381,7 +384,23 @@ export class Simulation {
     this._nearCache = null
     this.policeSpec = policeSpecs[0]
     this.policeFleet = []
-    this.wanted = { stars: 0, hits: 0, timer: 0, lastHitTime: -99, lastRamTime: -99, active: false }
+    this.wanted = {
+      stars: 0,
+      hits: 0,
+      timer: 0,
+      lastHitTime: -99,
+      lastRamTime: -99,
+      active: false,
+      sightLost: false,
+      lastSeenX: 0,
+      lastSeenZ: 0,
+      lastSeenYaw: 0,
+      lastSeenTime: -99,
+      searchPhase: 'chase',
+      searchTimer: 0,
+      searchLimit: POLICE_SEARCH_SECONDS,
+      roleSwitches: 0,
+    }
     this.p = {
       suspension: new Suspension(this.spec, this.race),
       damage: damageState(),
@@ -781,6 +800,9 @@ export class Simulation {
         police: true,
         chasing: false,
         roleIdx: id,
+        roleHold: 0,
+        hasSight: false,
+        trafficHit: false,
         hidden: false,
         visible: false,
         patrolLoop: d.loop,
@@ -835,6 +857,15 @@ export class Simulation {
       this.snapPolicePrev(cop)
       return cop
     })
+    // Ensure no civilian traffic car spawns overlapped with a patrolling police cruiser at startup.
+    for (const cop of this.policeFleet) {
+      for (const car of this.cars) {
+        if (!car.hidden && car.follow && hypot(car.x - cop.x, car.z - cop.z) < 14) {
+          car.path += 45
+          car.follow(car, 0)
+        }
+      }
+    }
   }
   locatePolice(cop) {
     const city = this.city
@@ -899,9 +930,17 @@ export class Simulation {
     this.wanted.lastHitTime = -99
     this.wanted.lastRamTime = -99
     this.wanted.active = false
+    this.wanted.sightLost = false
+    this.wanted.searchPhase = 'chase'
+    this.wanted.searchTimer = 0
+    this.wanted.roleSwitches = 0
     for (let i = 0; i < this.policeFleet.length; i++) {
       const cop = this.policeFleet[i]
       cop.chasing = false
+      cop.hasSight = false
+      cop.roleHold = 0
+      cop.searchNodes = null
+      cop.searchIdx = 0
       cop.sirenMode = 'off'
       cop.stuckTimer = cop.reverseTimer = cop.reverseCooldown = cop.deadlockTimer = 0
     }
@@ -909,6 +948,13 @@ export class Simulation {
   dispatchNearestPolice(targetCount) {
     if (this.race || !this.policeFleet.length) return
     const p = this.p
+    this.wanted.sightLost = false
+    this.wanted.searchPhase = 'chase'
+    this.wanted.searchTimer = 0
+    this.wanted.lastSeenX = p.x
+    this.wanted.lastSeenZ = p.z
+    this.wanted.lastSeenYaw = p.yaw
+    this.wanted.lastSeenTime = this.time
     const chasing = this.policeFleet.filter((c) => c.chasing)
     const need = Math.min(this.policeFleet.length, targetCount) - chasing.length
     if (need <= 0) return
@@ -919,6 +965,8 @@ export class Simulation {
       const cop = candidates[i]
       cop.chasing = true
       cop.hidden = false
+      cop.roleHold = 0
+      cop.searchNodes = null
       cop.stuckTimer = cop.reverseTimer = cop.deadlockTimer = 0
       // Never pop out of nowhere near player; only if cruiser is way across the far mountain (> 750 m), route it to an outer city avenue off-screen.
       const d = hypot(cop.x - p.x, cop.z - p.z)
@@ -1206,8 +1254,9 @@ export class Simulation {
         ? clamp(laneInfo.apexLane * (0.55 + 0.45 * comp), -5.4, 5.4)
         : laneInfo.lane
     extractRivalFeatures(this._mlFeatures, this, c, ref, targetOffset, paceScale, trafficBrake)
-    let ctrl = policyOverride
-      ? policyOverride(this, c, ref, targetOffset, paceScale, trafficBrake, this._mlFeatures)
+    const activeOverride = policyOverride || this._smartRivalOverride
+    let ctrl = activeOverride
+      ? activeOverride(this, c, ref, targetOffset, paceScale, trafficBrake, this._mlFeatures)
       : inferSmartRival(this._mlFeatures) ||
         expertRivalPolicy(this, c, ref, targetOffset, paceScale, trafficBrake)
 
@@ -1374,6 +1423,8 @@ export class Simulation {
     c.x += (sin(c.yaw) * c.speed + cos(c.yaw) * c.side) * dt
     c.z += (-cos(c.yaw) * c.speed + sin(c.yaw) * c.side) * dt
 
+    c.wallHit = false
+    c.carHit = false
     // Oriented separation from rail rivals BEFORE wall clamping so separation never pushes past barriers
     // and never causes false lateral shoves during clean side-by-side overtakes (2.75 m lane width).
     const fx = sin(c.yaw),
@@ -1391,6 +1442,7 @@ export class Simulation {
       const penLong = 5.35 - abs(along)
       const penLat = 2.02 - abs(across)
       if (penLong > 0 && penLat > 0) {
+        c.carHit = true
         if (penLat < penLong) {
           const sgn = across >= 0 ? 1 : -1
           c.x += rx * sgn * penLat * 0.6
@@ -1414,6 +1466,7 @@ export class Simulation {
     c.offroad = abs(nextRef.offset) > 9.4
     const edge = 13.74 - 0.96 * abs(cos(c.yaw - nextRef.yaw)) - 2.66 * abs(sin(c.yaw - nextRef.yaw))
     if (abs(nextRef.offset) > edge) {
+      c.wallHit = true
       const sign = -Math.sign(nextRef.offset)
       const nx = sign * cos(nextRef.yaw),
         nz = sign * sin(nextRef.yaw),
@@ -1455,23 +1508,65 @@ export class Simulation {
     const inChallenge = !!this.challenges?.run
     if (inChallenge && this.wanted.stars > 0) this.clearWanted()
 
-    // Update hidden pursuit countdown (never displayed to user); expires cleanly to return units to patrol.
+    // Update hidden pursuit countdown, line-of-sight, and search-escape state machine.
+    const chasingList = this.policeFleet.filter((c) => c.chasing && !inChallenge)
     if (this.wanted.stars > 0) {
       this.wanted.timer = Math.max(0, this.wanted.timer - dt)
       this.wanted.active = this.wanted.timer > 0
       if (this.wanted.timer <= 0) {
         this.clearWanted()
+      } else if (chasingList.length > 0) {
+        let anySight = false
+        for (let i = 0; i < chasingList.length; i++) {
+          const cop = chasingList[i]
+          cop.hasSight = hasPoliceLineOfSight(this, cop, this.p.x, this.p.z)
+          if (cop.hasSight) anySight = true
+        }
+        if (anySight) {
+          this.wanted.sightLost = false
+          this.wanted.searchPhase = 'chase'
+          this.wanted.searchTimer = 0
+          this.wanted.lastSeenX = this.p.x
+          this.wanted.lastSeenZ = this.p.z
+          this.wanted.lastSeenYaw = this.p.yaw
+          this.wanted.lastSeenTime = this.time
+          for (let i = 0; i < chasingList.length; i++) {
+            chasingList[i].searchNodes = null
+            chasingList[i].searchIdx = 0
+          }
+        } else {
+          this.wanted.sightLost = true
+          this.wanted.searchTimer += dt
+          if (this.wanted.searchPhase !== 'search') {
+            this.wanted.searchPhase = 'investigate'
+            let reachedLast = this.wanted.searchTimer > 5.0
+            if (!reachedLast) {
+              for (let i = 0; i < chasingList.length; i++) {
+                if (
+                  hypot(chasingList[i].x - this.wanted.lastSeenX, chasingList[i].z - this.wanted.lastSeenZ) <
+                  22
+                ) {
+                  reachedLast = true
+                  break
+                }
+              }
+            }
+            if (reachedLast) this.wanted.searchPhase = 'search'
+          }
+          if (this.wanted.searchTimer >= (this.wanted.searchLimit || POLICE_SEARCH_SECONDS)) {
+            this.clearWanted()
+          }
+        }
       }
     } else {
       this.wanted.active = false
     }
 
-    // Assign dynamic tactical surround roles (0=tail, 1=front blocker, 2=left flank, 3=right flank, 4=intercept)
-    // sorted by distance to player so closest units engage first and backup surrounds every side!
-    const chasingList = this.policeFleet
-      .filter((c) => c.chasing)
-      .sort((a, b) => hypot(a.x - this.p.x, a.z - this.p.z) - hypot(b.x - this.p.x, b.z - this.p.z))
-    for (let i = 0; i < chasingList.length; i++) chasingList[i].roleIdx = i
+    // Hysteresis-stabilized road-aware role assignment (front blocker chosen by who can get ahead along the roads).
+    const activeChasers = this.wanted.stars > 0 ? this.policeFleet.filter((c) => c.chasing && !inChallenge) : []
+    if (activeChasers.length > 0) {
+      this.wanted.roleSwitches = (this.wanted.roleSwitches || 0) + assignPoliceRoles(this, activeChasers, dt)
+    }
 
     const { mass, wheelbase: L, idle, red, caps, power, drag, grip } = this.policeSpec
     const ease = (from, to, k) => from + (to - from) * -Math.expm1(-dt * k)
@@ -1481,6 +1576,7 @@ export class Simulation {
       cop.hidden = inChallenge
       cop.wallHit = false
       cop.wallClosing = 0
+      cop.trafficHit = false
       if (cop.hidden) {
         cop.sirenMode = 'off'
         continue
@@ -1678,6 +1774,51 @@ export class Simulation {
         }
       }
 
+      // Police-to-normal-traffic physical separation BEFORE wall clamping so police never phase inside civilian cars!
+      for (let j = 0; j < this.cars.length; j++) {
+        const o = this.cars[j]
+        if (o.hidden || o.rival != null) continue
+        const dx = cop.x - o.x,
+          dz = cop.z - o.z
+        if (dx * dx + dz * dz >= 30) continue
+        const along = dx * fx + dz * fz
+        const across = dx * rx + dz * rz
+        const penLong = 4.85 - abs(along)
+        const penLat = 2.02 - abs(across)
+        if (penLong > 0 && penLat > 0) {
+          cop.trafficHit = true
+          if (penLat < penLong) {
+            const sgn = across >= 0 ? 1 : -1
+            const copShare = cop.chasing ? 0.72 : 0.8
+            cop.x += rx * sgn * penLat * copShare
+            cop.z += rz * sgn * penLat * copShare
+            o.ox = clamp((o.ox || 0) - rx * sgn * penLat * (1 - copShare), -3.5, 3.5)
+            o.oz = clamp((o.oz || 0) - rz * sgn * penLat * (1 - copShare), -3.5, 3.5)
+            o.vx ??= 0
+            o.vz ??= 0
+            cop.side *= 0.65
+          } else {
+            const sgn = along >= 0 ? 1 : -1
+            const copShare = cop.chasing ? 0.72 : 0.8
+            cop.x += fx * sgn * penLong * copShare
+            cop.z += fz * sgn * penLong * copShare
+            o.ox = clamp((o.ox || 0) - fx * sgn * penLong * (1 - copShare), -3.5, 3.5)
+            o.oz = clamp((o.oz || 0) - fz * sgn * penLong * (1 - copShare), -3.5, 3.5)
+            o.vx ??= 0
+            o.vz ??= 0
+            o.contact = Math.max(o.contact || 0, 0.2)
+            const oProj = Math.max(0, sin(o.yaw) * o.speed * fx - cos(o.yaw) * o.speed * fz)
+            if (sgn < 0 && cop.speed > oProj) cop.speed = Math.max(oProj * 0.85, cop.speed - 3.8)
+            if (sgn < 0 && abs(cop.speed) < 4) {
+              const latSlide = across >= 0 ? 1 : -1
+              cop.x += rx * latSlide * 0.14
+              cop.z += rz * latSlide * 0.14
+            }
+          }
+          cop.contact = Math.max(cop.contact || 0, 0.12)
+        }
+      }
+
       // Strict city/highway wall clamping so every cruiser stays strictly inside roads.
       for (const end of [-1.33, 0, 1.33]) {
         this.city.wall(cop.x + sin(cop.yaw) * end, cop.z - cos(cop.yaw) * end, (nx, nz, depth) =>
@@ -1833,6 +1974,7 @@ export class Simulation {
     const transferred = (1 - share) * closing
     const previous = c.speed
     if (smart) {
+      if (this.isSmartRival(c)) c.carHit = true
       c.speed -= other * transferred
       c.side = (c.side || 0) - otherR * transferred
       c.turn = clamp((c.turn || 0) * 0.7 + lever * transferred * 0.038, -1.5, 1.5)
@@ -2010,6 +2152,10 @@ export class Simulation {
         } else {
           for (const other of this.cars)
             if (other !== c && !other.hidden && !other.country) check(other, false)
+        }
+        for (let pi = 0; pi < this.policeFleet.length; pi++) {
+          const cop = this.policeFleet[pi]
+          if (!cop.hidden) check(cop, false)
         }
         if (c.contact > 0) {
           c.speed = Math.max(0, c.speed - 9 * stepDt)

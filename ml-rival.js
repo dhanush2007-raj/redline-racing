@@ -5,7 +5,7 @@ const clamp = (v, a, b) => max(a, min(b, v))
 const wrapAngle = (v) => ((((v + Math.PI) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)) - Math.PI
 const sigmoid = (x) => 1 / (1 + exp(-clamp(x, -20, 20)))
 
-export const RIVAL_INPUT_DIM = 14
+export const RIVAL_INPUT_DIM = 18
 export const RIVAL_HIDDEN_DIM = 32
 export const RIVAL_OUTPUT_DIM = 3
 
@@ -23,7 +23,8 @@ export function curvatureAt(road, s, d) {
   return wrapAngle(road.at(s + d + 10).yaw - road.at(s + d - 10).yaw) / 20
 }
 
-// Extract 14 bounded state/track/environment features without heap allocation.
+// Extract 18 bounded state/track/environment/traffic features without heap allocation.
+// Inputs 14..17 encode longitudinal gap and lateral side offset to the two nearest active cars (including the player).
 export function extractRivalFeatures(out, sim, car, ref, targetOffset, paceScale, trafficBrake) {
   const road = sim.road
   const s = ref.s
@@ -42,6 +43,55 @@ export function extractRivalFeatures(out, sim, car, ref, targetOffset, paceScale
   out[11] = clamp(sim.climate?.wet || 0, 0, 1)
   out[12] = clamp(paceScale, 0.5, 1.3)
   out[13] = clamp(trafficBrake, 0, 1)
+
+  // Two nearest cars (including the player) in track-curvilinear (gap, side) coordinates.
+  let d1 = 1e9,
+    g1 = 50,
+    s1 = 0
+  let d2 = 1e9,
+    g2 = 50,
+    s2 = 0
+  const len = road.length
+  const cProg = car.progress ?? s
+  const cOff = ref.offset
+  const inspectCar = (o, oProg, oOff) => {
+    const raw = oProg - cProg
+    const gap = (wrapAngle((raw * Math.PI * 2) / len) * len) / (Math.PI * 2)
+    if (gap < -22 || gap > 65) return
+    const side = oOff - cOff
+    if (abs(side) > 16) return
+    const metric = Math.hypot(gap, side * 1.4)
+    if (metric < d1) {
+      d2 = d1
+      g2 = g1
+      s2 = s1
+      d1 = metric
+      g1 = gap
+      s1 = side
+    } else if (metric < d2) {
+      d2 = metric
+      g2 = gap
+      s2 = side
+    }
+  }
+  const p = sim.p
+  if (p) {
+    const pRef = sim.trackNearest ? sim.trackNearest(p.x, p.z) : road.nearest(p.x, p.z)
+    inspectCar(p, p.progress ?? pRef.s, pRef.offset)
+  }
+  const cars = sim.cars
+  if (cars) {
+    for (let i = 0; i < cars.length; i++) {
+      const o = cars[i]
+      if (!o || o === car || o.hidden) continue
+      const oOff = o.trackOffset ?? o.line ?? o.lane ?? 0
+      inspectCar(o, o.progress ?? 0, oOff)
+    }
+  }
+  out[14] = d1 < 1e8 ? clamp(g1 / 50, -1, 1) : 1
+  out[15] = d1 < 1e8 ? clamp(s1 / 8, -1, 1) : 0
+  out[16] = d2 < 1e8 ? clamp(g2 / 50, -1, 1) : 1
+  out[17] = d2 < 1e8 ? clamp(s2 / 8, -1, 1) : 0
   return out
 }
 
@@ -50,9 +100,17 @@ const normBuf = new Float32Array(RIVAL_INPUT_DIM)
 const h1Buf = new Float32Array(RIVAL_HIDDEN_DIM)
 const h2Buf = new Float32Array(RIVAL_HIDDEN_DIM)
 
-// 14 -> 32 (tanh) -> 32 (tanh) -> 3 ([tanh steer, sigmoid gas, sigmoid brake])
+// 18 -> 32 (tanh) -> 32 (tanh) -> 3 ([tanh steer, sigmoid gas, sigmoid brake])
 export function inferSmartRival(features, model = activeModel) {
-  if (!model) return null
+  if (
+    !model ||
+    !model.mean ||
+    model.mean.length !== RIVAL_INPUT_DIM ||
+    !model.w1 ||
+    model.w1.length !== RIVAL_INPUT_DIM * RIVAL_HIDDEN_DIM
+  ) {
+    return null
+  }
   const { mean, std, w1, b1, w2, b2, w3, b3 } = model
   const inDim = RIVAL_INPUT_DIM
   const hid = RIVAL_HIDDEN_DIM
@@ -114,7 +172,7 @@ export function expertRivalPolicy(sim, car, ref, targetOffset, paceScale = 1, tr
   const wetScale = 1 - 0.115 * wet
   const wetCorner = 1 - 0.21 * wet
   const gripBoost = clamp(0.92 + 0.14 * paceScale, 0.95, 1.14)
-  const latBudget = 13.4 * wetCorner * gripBoost * clamp(paceScale, 0.55, 1.16)
+  const latBudget = 13.4 * 1.15 * wetCorner * gripBoost * clamp(paceScale, 0.55, 1.16)
   const brakeSlope = 23 * wetScale * wetScale * gripBoost
   let targetSpeed = 80 * paceScale
   for (let d = 0; d <= 145; d += 10) {

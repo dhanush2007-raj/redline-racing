@@ -351,6 +351,10 @@ function buildTrainingScenarios() {
     add({ name: `t${trackIdx}_chase_sbend_ew_rain`, trackIdx, mode: 'chase', area: 'city', playerRoute: 'sbend_ew', playerSpeed: 28, weather: 'rain', seconds: 26, stars: 5 })
     add({ name: `t${trackIdx}_chase_perim_dry`, trackIdx, mode: 'chase', area: 'city', playerRoute: 'perimeter', playerSpeed: 30, weather: 'clear', seconds: 26, stars: 5 })
 
+    // 3b. All-side 5-star surround & boxing-in episodes (braking/stopping/slowing player in live traffic!)
+    add({ name: `t${trackIdx}_chase_surround_dry`, trackIdx, mode: 'chase', area: 'city', playerRoute: 'center_loop', playerSpeed: 15, hardBrake: true, weather: 'clear', seconds: 28, stars: 5 })
+    add({ name: `t${trackIdx}_chase_surround_rain`, trackIdx, mode: 'chase', area: 'city', playerRoute: 'fig8', playerSpeed: 14, hardBrake: true, weather: 'rain', seconds: 28, stars: 5 })
+
     // 4. Coastal bypass pursuits (both directions, dry + rain, weaving)
     add({ name: `t${trackIdx}_chase_bypass_fwd_dry`, trackIdx, mode: 'chase', area: 'bypass', splineDir: 1, playerSpeed: 30, weave: true, weather: 'clear', seconds: 26, stars: 5 })
     add({ name: `t${trackIdx}_chase_bypass_rev_rain`, trackIdx, mode: 'chase', area: 'bypass', splineDir: -1, playerSpeed: 27, weather: 'rain', seconds: 26, stars: 5 })
@@ -563,7 +567,8 @@ function setupScenario(sc) {
   return sim
 }
 
-const ROW_FLOATS = POLICE_INPUT_DIM + 3
+// Append episodeId as final float for honest whole-episode train/val splitting (never fed to the network).
+const ROW_FLOATS = POLICE_INPUT_DIM + 3 + 1
 const featBuf = new Float32Array(POLICE_INPUT_DIM)
 
 if (mode === 'eval' || mode === 'eval-expert') {
@@ -574,8 +579,13 @@ if (mode === 'eval' || mode === 'eval-expert') {
   let totalWallTicks = 0
   let totalWallEvents = 0
   let totalSevereHits = 0
+  let totalTrafficHits = 0
   let totalStuckTicks = 0
   let totalRoadSafeTicks = 0
+  let chaseAvgDistSum = 0
+  let chaseCount = 0
+  let totalRoleSwitches = 0
+  let totalChaseSeconds = 0
 
   // Quick zero-GC inference speed micro-benchmark
   let inferMsPerCall = 0
@@ -602,6 +612,7 @@ if (mode === 'eval' || mode === 'eval-expert') {
     let wallTicks = 0,
       wallEvents = 0,
       severeHits = 0,
+      trafficHits = 0,
       stuckTicks = 0,
       roadSafeTicks = 0,
       copTicks = 0,
@@ -614,7 +625,11 @@ if (mode === 'eval' || mode === 'eval-expert') {
         cop._useExpert = useExpert
         if (sc.mode === 'patrol') cop.farDt = 0 // full 120 Hz eval on all 5 patrol cruisers
       }
-      if (sc.mode === 'chase') sim.wanted.timer = 120
+      if (sc.mode === 'chase') {
+        sim.wanted.timer = 120
+        // Keep eval pursuit active even if line-of-sight is momentarily occluded by a corner
+        sim.wanted.searchLimit = 120
+      }
       sim.tick(1 / 120, inp, { trans: 'auto', weather: sc.weather })
 
       let stepBestD = Infinity
@@ -632,6 +647,7 @@ if (mode === 'eval' || mode === 'eval-expert') {
           if (!prevWall[ci]) wallEvents++
           if (cop.wallClosing > 3.5) severeHits++
         }
+        if (cop.trafficHit) trafficHits++
         prevWall[ci] = hitNow
 
         const d = hypot(sim.p.x - cop.x, sim.p.z - cop.z)
@@ -656,6 +672,7 @@ if (mode === 'eval' || mode === 'eval-expert') {
     totalWallTicks += wallTicks
     totalWallEvents += wallEvents
     totalSevereHits += severeHits
+    totalTrafficHits += trafficHits
     totalStuckTicks += stuckTicks
     totalRoadSafeTicks += roadSafeTicks
 
@@ -665,6 +682,14 @@ if (mode === 'eval' || mode === 'eval-expert') {
     const avgSpeed = sumSpeed / max(1, copTicks)
     const steerRms = sqrt(steerDeltaSq / max(1, copTicks))
     const avgD = sc.mode === 'chase' ? sumD / max(1, chaseSamples) : null
+    const roleSwitchesPerSec =
+      sc.mode === 'chase' ? +((sim.wanted.roleSwitches || 0) / max(1, sc.seconds)).toFixed(3) : null
+    if (sc.mode === 'chase') {
+      chaseAvgDistSum += avgD
+      chaseCount++
+      totalRoleSwitches += sim.wanted.roleSwitches || 0
+      totalChaseSeconds += sc.seconds
+    }
 
     const ok =
       wallTickPct < 0.5 &&
@@ -682,12 +707,14 @@ if (mode === 'eval' || mode === 'eval-expert') {
       wallTickPct: +wallTickPct.toFixed(3),
       wallEvents,
       severeHits,
+      trafficHits,
       stuckPct: +stuckPct.toFixed(2),
       roadStayPct: +roadStayPct.toFixed(2),
       avgSpeed: +avgSpeed.toFixed(1),
       steerRms: +steerRms.toFixed(4),
       minDistM: sc.mode === 'chase' ? +minD.toFixed(1) : null,
       avgDistM: sc.mode === 'chase' ? +avgD.toFixed(1) : null,
+      roleSwitchesPerSec,
       ok,
     })
   }
@@ -696,9 +723,12 @@ if (mode === 'eval' || mode === 'eval-expert') {
     mode,
     allPass,
     inferMsPerCall,
+    meanAvgDistM: +(chaseAvgDistSum / max(1, chaseCount)).toFixed(2),
+    meanRoleSwitchesPerSec: +(totalRoleSwitches / max(1, totalChaseSeconds)).toFixed(3),
     overallWallTickPct: +((totalWallTicks / max(1, totalCopTicks)) * 100).toFixed(3),
     overallWallEvents: totalWallEvents,
     overallSevereHits: totalSevereHits,
+    overallTrafficHits: totalTrafficHits,
     overallStuckPct: +((totalStuckTicks / max(1, totalCopTicks)) * 100).toFixed(2),
     overallRoadStayPct: +((totalRoadSafeTicks / max(1, totalCopTicks)) * 100).toFixed(2),
     passedCount: results.filter((r) => r.ok).length,
@@ -709,14 +739,14 @@ if (mode === 'eval' || mode === 'eval-expert') {
   process.exit(allPass ? 0 : 1)
 }
 
-// Data collection ('collect' or 'dagger') across ALL 62 diverse full-map episodes!
+// Data collection ('collect' or 'dagger') across ALL 66 diverse full-map episodes!
 const scenarios = buildTrainingScenarios()
 const chunks = []
 let totalSamples = 0
 let buf = new Float32Array(65536 * ROW_FLOATS)
 let bufPos = 0
 
-function pushRow(feat, label) {
+function pushRow(feat, label, epId) {
   if (bufPos + ROW_FLOATS > buf.length) {
     chunks.push(buf.subarray(0, bufPos))
     buf = new Float32Array(65536 * ROW_FLOATS)
@@ -726,6 +756,7 @@ function pushRow(feat, label) {
   buf[bufPos++] = label.steer
   buf[bufPos++] = label.gas
   buf[bufPos++] = label.brake
+  buf[bufPos++] = epId
   totalSamples++
 }
 
@@ -740,7 +771,10 @@ for (let si = 0; si < scenarios.length; si++) {
 
   for (let i = 0; i < ticks; i++) {
     const inp = drivePlayer(sim, i)
-    if (sc.mode === 'chase') sim.wanted.timer = 120
+    if (sc.mode === 'chase') {
+      sim.wanted.timer = 120
+      sim.wanted.searchLimit = 120
+    }
 
     for (let ci = 0; ci < activeCops.length; ci++) {
       const cop = activeCops[ci]
@@ -765,7 +799,7 @@ for (let si = 0; si < scenarios.length; si++) {
         if ((i + ci) % stride === 0) {
           extractPoliceFeatures(featBuf, sim, cop, plan)
           const label = expertPolicePolicy(sim, cop, plan)
-          pushRow(featBuf, label)
+          pushRow(featBuf, label, si)
         }
       }
 

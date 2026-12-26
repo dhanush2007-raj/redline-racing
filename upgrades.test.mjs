@@ -19,7 +19,7 @@ import {
   POLICE_PURSUIT_SECONDS,
 } from './simulation.js'
 import { elevation, roadPose } from './elevation.js'
-import { inferSmartRival, getSmartRivalModel } from './ml-rival.js'
+import { inferSmartRival, getSmartRivalModel, extractRivalFeatures, RIVAL_INPUT_DIM, RIVAL_HIDDEN_DIM } from './ml-rival.js'
 import {
   getPoliceModel,
   inferPolicePolicy,
@@ -27,8 +27,11 @@ import {
   computePatrolPlan,
   extractPoliceFeatures,
   nextCityIntersection,
+  hasPoliceLineOfSight,
+  assignPoliceRoles,
   POLICE_INPUT_DIM,
   POLICE_HIDDEN_DIM,
+  POLICE_SEARCH_SECONDS,
 } from './police-ai.js'
 import { createPoliceFleet } from './police-visual.js'
 import { contactShadows } from './contact.js'
@@ -219,16 +222,17 @@ test('circuit pickCircuitLane avoids oscillation and brakes when boxed in; rival
 test('trained 2x32 ML Smart Rival drives real physics cleanly for 3 laps on both circuits and recovers from perturbations', () => {
   const model = getSmartRivalModel()
   assert(model)
-  assert.deepEqual(model.arch, [14, 32, 32, 3])
+  assert.deepEqual(model.arch, [RIVAL_INPUT_DIM, RIVAL_HIDDEN_DIM, RIVAL_HIDDEN_DIM, 3])
   const jsonModel = JSON.parse(
     fs.readFileSync(path.join(repoDir, 'assets', 'smart-rival-model.json'), 'utf8'),
   )
-  assert.equal(jsonModel.w1.length, 14 * 32)
-  assert.equal(jsonModel.w2.length, 32 * 32)
-  assert.equal(jsonModel.w3.length, 32 * 3)
+  assert.equal(jsonModel.w1.length, RIVAL_INPUT_DIM * RIVAL_HIDDEN_DIM)
+  assert.equal(jsonModel.w2.length, RIVAL_HIDDEN_DIM * RIVAL_HIDDEN_DIM)
+  assert.equal(jsonModel.w3.length, RIVAL_HIDDEN_DIM * 3)
+  assert.equal(jsonModel.meta.valSplit, 'by_episode')
 
   // Out-of-range inference inputs must remain finite and bounded
-  const extreme = inferSmartRival(new Float32Array(14).fill(99))
+  const extreme = inferSmartRival(new Float32Array(RIVAL_INPUT_DIM).fill(99))
   assert(extreme.steer >= -1 && extreme.steer <= 1)
   assert(extreme.gas >= 0 && extreme.gas <= 1)
   assert(extreme.brake >= 0 && extreme.brake <= 1)
@@ -1481,5 +1485,260 @@ test('minimalist HUD removes gyro/compass/steer/police-popup clutter, hides civi
   assert(html.includes('id="wantedStars"'), 'Wanted stars HUD must exist')
   for (const removedId of ['policeHud', 'policeTimer', 'policeTitle', 'steerHud', 'steerBar', 'steerVal', 'navGyro', 'gyroHeading', 'gyroMode']) {
     assert(!html.includes(`id="${removedId}"`), `Technical HUD clutter id="${removedId}" must be removed`)
+  }
+})
+
+test('police lose sight behind city walls, investigate last seen, search nearby intersections, end chase on timeout, and regain sight cleanly (planner only)', () => {
+  // Police network size MUST remain 20->48->48->3 (3,507 params) with honest whole-episode validation split
+  assert.equal(POLICE_INPUT_DIM, 20)
+  assert.equal(POLICE_HIDDEN_DIM, 48)
+  const jsonModel = JSON.parse(fs.readFileSync(path.join(repoDir, 'assets', 'police-ai-model.json'), 'utf8'))
+  assert.deepEqual(jsonModel.arch, [20, 48, 48, 3])
+  assert.equal(jsonModel.meta?.valSplit, 'by_episode')
+
+  // 1. Line-of-sight wall raycast checks
+  const s = new Simulation(tracks[0])
+  s.cars = []
+  const city = s.city
+  const cop = s.policeFleet[0]
+  const openTarget = city.pose(0, 0, 0)
+  Object.assign(cop, city.pose(0, 45, 0))
+  assert.equal(hasPoliceLineOfSight(s, cop, openTarget.x, openTarget.z), true, 'Open street within range should have clear LOS')
+
+  const farTarget = city.pose(0, -180, 0)
+  assert.equal(hasPoliceLineOfSight(s, cop, farTarget.x, farTarget.z), false, 'Target beyond max visual sight range must not have LOS')
+
+  // Across solid city building block (diagonal between avenue x=0 and x=stepX mid-block)
+  Object.assign(cop, city.pose(s.stepX, -s.stepZ * 0.5, 0))
+  assert.equal(hasPoliceLineOfSight(s, cop, openTarget.x, openTarget.z), false, 'City building block must block police LOS')
+
+  // 2. Lose sight -> drive to last seen ('investigate') -> sweep nearby intersections ('search') -> chase timeout ends pursuit
+  const lastSeen = city.pose(0, 0, 0)
+  const hiddenPlayer = city.pose(-s.stepX * 2, -s.stepZ * 2, 0)
+  Object.assign(s.p, hiddenPlayer, { speed: 0, side: 0, turn: 0 })
+  s.locate()
+  const c0 = s.policeFleet[0],
+    c1 = s.policeFleet[1]
+  Object.assign(c0, city.pose(0, 56, 0), { speed: 12, side: 0, turn: 0, chasing: true, roleIdx: 0 })
+  Object.assign(c1, city.pose(0, 74, 0), { speed: 12, side: 0, turn: 0, chasing: true, roleIdx: 1 })
+  for (const c of [c0, c1]) {
+    s.locatePolice(c)
+    s.snapPolicePrev(c)
+  }
+  s.wanted.stars = 2
+  s.wanted.timer = 70
+  s.wanted.active = true
+  s.wanted.sightLost = false
+  s.wanted.searchPhase = 'chase'
+  s.wanted.searchTimer = 0
+  s.wanted.searchLimit = 10
+  s.wanted.lastSeenX = lastSeen.x
+  s.wanted.lastSeenZ = lastSeen.z
+  s.wanted.lastSeenYaw = lastSeen.yaw
+
+  assert.equal(hasPoliceLineOfSight(s, c0, s.p.x, s.p.z), false)
+  assert.equal(hasPoliceLineOfSight(s, c1, s.p.x, s.p.z), false)
+  const initDistToLast = Math.hypot(c0.x - lastSeen.x, c0.z - lastSeen.z)
+
+  stepSim(s, 1.5, {}, { trans: 'auto' })
+  assert.equal(s.wanted.sightLost, true, 'Pursuit should flag sightLost when no cruiser sees player')
+  assert(
+    s.wanted.searchPhase === 'investigate' || s.wanted.searchPhase === 'search',
+    `Expected investigate/search phase, got ${s.wanted.searchPhase}`,
+  )
+  const afterInvestDist = Math.hypot(c0.x - lastSeen.x, c0.z - lastSeen.z)
+  assert(afterInvestDist < initDistToLast - 8, `Cruiser should drive toward last seen (${initDistToLast.toFixed(1)} -> ${afterInvestDist.toFixed(1)})`)
+
+  stepSim(s, 4.5, {}, { trans: 'auto' })
+  assert.equal(s.wanted.searchPhase, 'search', 'After reaching/investigating last seen, cruisers must transition to search phase')
+  assert(
+    Array.isArray(c0.searchNodes) && c0.searchNodes.length >= 2,
+    'Search phase should generate distinct nearby intersection waypoints',
+  )
+
+  stepSim(s, 4.5, {}, { trans: 'auto' })
+  assert.equal(s.wanted.stars, 0, 'Chase must end cleanly when search timer exceeds limit without regaining sight')
+  assert.equal(s.wanted.active, false)
+  assert.equal(s.wanted.sightLost, false)
+  assert(s.policeFleet.every((c) => !c.chasing), 'All cruisers must return to calm patrol after chase timeout')
+
+  // 3. Regaining sight during search immediately restores live chase & resets search timer
+  const s2 = new Simulation(tracks[0])
+  s2.cars = []
+  const ch0 = s2.policeFleet[0],
+    ch1 = s2.policeFleet[1]
+  Object.assign(ch0, s2.city.pose(0, 46, 0), { speed: 10, side: 0, turn: 0, chasing: true, roleIdx: 0 })
+  Object.assign(ch1, s2.city.pose(s2.stepX, -s2.stepZ, 0), { speed: 10, side: 0, turn: 0, chasing: true, roleIdx: 1 })
+  Object.assign(s2.p, s2.city.pose(0, 8, 0), { speed: 0, side: 0, turn: 0 })
+  s2.locate()
+  s2.locatePolice(ch0)
+  s2.locatePolice(ch1)
+  s2.wanted.stars = 2
+  s2.wanted.timer = 70
+  s2.wanted.active = true
+  s2.wanted.sightLost = true
+  s2.wanted.searchPhase = 'search'
+  s2.wanted.searchTimer = 12
+  s2.wanted.searchLimit = POLICE_SEARCH_SECONDS
+  s2.wanted.lastSeenX = 999
+  s2.wanted.lastSeenZ = 999
+
+  stepSim(s2, 0.25, {}, { trans: 'auto' })
+  assert.equal(s2.wanted.sightLost, false, 'Spotting player again must clear sightLost immediately')
+  assert.equal(s2.wanted.searchPhase, 'chase')
+  assert.equal(s2.wanted.searchTimer, 0)
+  assert(Math.hypot(s2.wanted.lastSeenX - s2.p.x, s2.wanted.lastSeenZ - s2.p.z) < 2, 'lastSeen must snap to live player position on re-sight')
+})
+
+test('police calm patrol drives cleanly without sideways crashes and never clips inside normal traffic cars', () => {
+  for (const ti of [0, 1]) {
+    const s = new Simulation(tracks[ti])
+    let severeWallHits = 0
+    let deepTrafficOverlaps = 0
+    for (let i = 0; i < 120 * 12; i++) {
+      s.tick(1 / 120, {}, { trans: 'auto' })
+      for (const cop of s.policeFleet) {
+        if ((cop.wallClosing || 0) >= 6) severeWallHits++
+        const fx = Math.sin(cop.yaw),
+          fz = -Math.cos(cop.yaw),
+          rx = Math.cos(cop.yaw),
+          rz = Math.sin(cop.yaw)
+        for (const o of s.cars) {
+          if (o.hidden || o.rival != null) continue
+          const dx = cop.x - o.x,
+            dz = cop.z - o.z
+          if (dx * dx + dz * dz >= 25) continue
+          const along = Math.abs(dx * fx + dz * fz)
+          const across = Math.abs(dx * rx + dz * rz)
+          if (along < 3.4 && across < 1.45) deepTrafficOverlaps++
+        }
+      }
+    }
+    assert.equal(severeWallHits, 0, `${tracks[ti].id} calm patrol had ${severeWallHits} severe wall hits`)
+    assert.equal(deepTrafficOverlaps, 0, `${tracks[ti].id} calm patrol clipped inside civilian traffic (${deepTrafficOverlaps} ticks)`)
+  }
+
+  // Active 3-star chase with full traffic must also keep physical separation from civilian cars
+  const sc = new Simulation(tracks[0])
+  sc.wanted.stars = 3
+  sc.wanted.timer = 70
+  sc.wanted.active = true
+  sc.dispatchNearestPolice(3)
+  let chaseDeepOverlaps = 0
+  for (let i = 0; i < 120 * 8; i++) {
+    sc.tick(1 / 120, { gas: sc.p.speed < 15 }, { trans: 'auto' })
+    for (const cop of sc.policeFleet) {
+      const fx = Math.sin(cop.yaw),
+        fz = -Math.cos(cop.yaw),
+        rx = Math.cos(cop.yaw),
+        rz = Math.sin(cop.yaw)
+      for (const o of sc.cars) {
+        if (o.hidden || o.rival != null) continue
+        const dx = cop.x - o.x,
+          dz = cop.z - o.z
+        if (dx * dx + dz * dz >= 25) continue
+        if (Math.abs(dx * fx + dz * fz) < 3.3 && Math.abs(dx * rx + dz * rz) < 1.4) chaseDeepOverlaps++
+      }
+    }
+  }
+  assert.equal(chaseDeepOverlaps, 0, `Chasing police clipped inside normal traffic (${chaseDeepOverlaps} ticks)`)
+})
+
+test('5-star all-side surround assigns road-aware front blocker and hysteresis keeps role switching low', () => {
+  const s = new Simulation(tracks[0])
+  s.cars = []
+  const city = s.city
+  Object.assign(s.p, city.pose(0, 0, 0), { speed: 18, side: 0, turn: 0 })
+  s.locate()
+
+  // Cruiser 1 is AHEAD on the same road (24 m ahead), while Cruiser 0 is closer BEHIND (14 m behind)
+  const poses = [
+    city.pose(0, 14, 0),
+    city.pose(0, -24, 0),
+    city.pose(-3.2, 26, 0),
+    city.pose(3.2, 28, 0),
+    city.pose(0, 56, 0),
+  ]
+  for (let i = 0; i < 5; i++) {
+    Object.assign(s.policeFleet[i], poses[i], { speed: 18, side: 0, turn: 0, chasing: true, roleIdx: -1, roleHold: 0 })
+    s.locatePolice(s.policeFleet[i])
+  }
+  assignPoliceRoles(s, s.policeFleet, 1 / 120)
+  assert.equal(s.policeFleet[1].roleIdx, 1, 'Cruiser ahead along the road must be assigned Front Blocker (Role 1)')
+  assert.equal(s.policeFleet[0].roleIdx, 0, 'Closest trailing cruiser must be assigned Rear Tail-Blocker (Role 0)')
+  assert.deepEqual(
+    s.policeFleet.map((c) => c.roleIdx).sort((a, b) => a - b),
+    [0, 1, 2, 3, 4],
+    '5-star chase must assign all 5 distinct surround roles (front, back, left, right, 5th wedge)',
+  )
+
+  // Live 15 s 5-star chase hysteresis check: switching rate must be dramatically lower than old 1.6-1.8 switches/s
+  s.wanted.stars = 5
+  s.wanted.timer = 70
+  s.wanted.active = true
+  s.wanted.roleSwitches = 0
+  stepSim(s, 15, { gas: true }, { trans: 'auto' })
+  const swPerSec = s.wanted.roleSwitches / 15
+  assert(swPerSec < 0.75, `Role switching rate too high (${swPerSec.toFixed(2)}/s >= 0.75/s; hysteresis broken)`)
+})
+
+test('traffic-aware 18->32->32->3 ML Smart Rival encodes 2 nearest cars, splits validation by episode, and races cleanly in 6-car 125%/100% traffic', () => {
+  assert.equal(RIVAL_INPUT_DIM, 18)
+  const jsonModel = JSON.parse(fs.readFileSync(path.join(repoDir, 'assets', 'smart-rival-model.json'), 'utf8'))
+  assert.deepEqual(jsonModel.arch, [18, 32, 32, 3])
+  assert.equal(jsonModel.meta?.valSplit, 'by_episode')
+
+  // Feature extraction sanity check for the 2 nearest active cars (including player)
+  const sf = new Simulation(tracks[2])
+  sf.countdown = 0
+  const rival = sf.cars[0]
+  for (let i = 1; i < sf.cars.length; i++) sf.cars[i].hidden = true
+  const basePose = sf.road.at(100, 0)
+  Object.assign(rival, basePose, { progress: 100, trackOffset: 0, speed: 45 })
+  const pPose = sf.road.at(120, 3.0) // 20 m ahead, +3 m right
+  Object.assign(sf.p, pPose, { progress: 120, speed: 40 })
+  const r2 = sf.cars[1]
+  r2.hidden = false
+  Object.assign(r2, sf.road.at(135, -2.0), { progress: 135, trackOffset: -2.0, line: -2.0, lane: -2.0 })
+  const feat = new Float32Array(RIVAL_INPUT_DIM)
+  extractRivalFeatures(feat, sf, rival, sf.road.nearest(rival.x, rival.z), 0, 1.0, 0)
+  assert(Math.abs(feat[14] - 20 / 50) < 0.05, `Expected nearest car gap ~0.40, got ${feat[14]}`)
+  assert(Math.abs(feat[15] - 3 / 8) < 0.05, `Expected nearest car side ~0.375, got ${feat[15]}`)
+  assert(Math.abs(feat[16] - 35 / 50) < 0.05, `Expected 2nd car gap ~0.70, got ${feat[16]}`)
+  assert(Math.abs(feat[17] - -2 / 8) < 0.05, `Expected 2nd car side ~-0.25, got ${feat[17]}`)
+
+  // When no cars are nearby, traffic features cleanly default to [1, 0, 1, 0]
+  r2.hidden = true
+  Object.assign(sf.p, sf.road.at(350, 0), { progress: 350 })
+  extractRivalFeatures(feat, sf, rival, sf.road.nearest(rival.x, rival.z), 0, 1.0, 0)
+  assert.deepEqual([feat[14], feat[15], feat[16], feat[17]], [1, 0, 1, 0])
+
+  // 6-car traffic race at 125% strength / 100% competitiveness (dry on Alpine GP, rain on Marina GP)
+  for (const [ti, weather] of [
+    [2, 'clear'],
+    [3, 'rain'],
+  ]) {
+    const sim = new Simulation(tracks[ti])
+    sim.countdown = 0
+    const car = sim.cars[0]
+    const p = sim.p
+    let wallHits = 0,
+      offroadTicks = 0
+    const startProg = car.progress
+    for (let i = 0; i < 120 * 65 && car.progress - startProg < sim.road.length; i++) {
+      const pRef = sim.road.nearest(p.x, p.z)
+      const goal = sim.road.at(pRef.s + 10 + p.speed * 0.44, Math.sin(sim.time * 0.25) * 2.8)
+      const diff = angle(Math.atan2(goal.x - p.x, p.z - goal.z) - p.yaw)
+      sim.tick(
+        1 / 120,
+        { gas: p.speed < 55 ? 1 : 0, brake: p.speed > 60 ? 0.5 : 0, steer: Math.max(-1, Math.min(1, diff * 2.4)), hand: 0 },
+        { trans: 'auto', weather, rivalStrength: 125, rivalComp: 100 },
+      )
+      if (car.wallHit) wallHits++
+      if (car.offroad) offroadTicks++
+    }
+    assert(car.progress - startProg >= sim.road.length, `${tracks[ti].id} (${weather}) Smart Rival should finish 1 full traffic lap`)
+    assert.equal(wallHits, 0, `${tracks[ti].id} (${weather}) Smart Rival hit walls ${wallHits} times in 125%/100% traffic`)
+    assert.equal(offroadTicks, 0, `${tracks[ti].id} (${weather}) Smart Rival went offroad ${offroadTicks} ticks in 125%/100% traffic`)
   }
 })
