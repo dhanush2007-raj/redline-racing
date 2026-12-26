@@ -100,45 +100,60 @@
       </div>
     </div>
     <div id="loading" hidden>
-      <div class="brand">REDLINE</div>
+      <div class="brand">
+        <svg viewBox="0 0 64 36" fill="currentColor" aria-hidden="true">
+          <path d="M0 36 21 0h9L9 36zm14 0L35 0h10L24 36zm15 0L50 0h14L43 36z" /></svg
+        >REDLINE
+      </div>
+      <div class="load-bar" aria-hidden="true"><span></span></div>
       <p>Preparing track…</p>
     </div>
-    <dialog id="panel">
+    <dialog id="panel" aria-labelledby="panelTitle">
       <div class="heading">
-        <h2></h2>
+        <h2 id="panelTitle"></h2>
         <button class="round" id="close" aria-label="Close" data-icon="close"></button>
       </div>
       <div id="options">
         <div class="tabs">
-          <button id="general">Driving</button><button id="controls">Key bindings</button>
+          <button id="general"><span>Driving</span></button
+          ><button id="controls"><span>Key bindings</span></button>
         </div>
         <section id="driving">
-          <label
-            >Transmission<select id="trans">
+          <div class="setting-row">
+            <label for="trans">Transmission</label>
+            <select id="trans" name="trans">
               <option value="auto">Automatic</option>
               <option value="manual">Manual</option>
-            </select></label
-          >
-          <label
-            >Steering sensitivity <output id="percent" for="sens"></output
-            ><input id="sens" type="range" min="20" max="100" step="5"
-          /></label>
-          <div class="setting-row">
-            <label for="steerAngle">Max steering angle</label>
-            <button
-              id="steerAngleAuto"
-              type="button"
-              class="chip"
-              aria-pressed="true"
-              title="Use realistic per-vehicle lock (31° Supra / 22° F1)"
-            >
-              Auto
-            </button>
-            <output id="steerAngleOut" for="steerAngle"></output>
-            <input id="steerAngle" type="range" min="16" max="42" step="1" />
+            </select>
           </div>
-          <label
-            >Steering wheel lock<select id="wheelDeg">
+          <div class="setting-row slider-row">
+            <label for="sens">Steering sensitivity</label>
+            <div class="slider-box">
+              <input id="sens" name="sens" type="range" min="20" max="100" step="5" />
+              <output id="percent" class="slider-thumb-val" for="sens"></output>
+            </div>
+          </div>
+          <div class="setting-row slider-row steer-angle-row">
+            <div class="setting-head">
+              <label for="steerAngle">Max steering angle</label>
+              <button
+                id="steerAngleAuto"
+                type="button"
+                class="chip"
+                aria-pressed="true"
+                title="Use realistic per-vehicle lock (31° Supra / 22° F1)"
+              >
+                <span>Auto</span>
+              </button>
+            </div>
+            <div class="slider-box">
+              <input id="steerAngle" name="steerAngle" type="range" min="16" max="42" step="1" />
+              <output id="steerAngleOut" class="slider-thumb-val" for="steerAngle"></output>
+            </div>
+          </div>
+          <div class="setting-row">
+            <label for="wheelDeg">Steering wheel lock</label>
+            <select id="wheelDeg" name="wheelDeg">
               <option value="auto">Auto (1080° / 360°)</option>
               <option value="270">270°</option>
               <option value="360">360°</option>
@@ -146,52 +161,79 @@
               <option value="720">720°</option>
               <option value="900">900°</option>
               <option value="1080">1080°</option>
-            </select></label
-          >
-          <label>Countersteer assist<input id="steerAssist" type="checkbox" /></label>
-          <label
-            >Rival strength <output id="rivalStrengthOut" for="rivalStrength"></output
-            ><input id="rivalStrength" type="range" min="50" max="125" step="5"
-          /></label>
-          <label
-            >Rival competitiveness <output id="rivalCompOut" for="rivalComp"></output
-            ><input id="rivalComp" type="range" min="0" max="100" step="10"
-          /></label>
-          <label>Smart AI rival (ML)<input id="smartRival" type="checkbox" /></label>
-          <label
-            >Road camera motion <output id="motionPercent" for="roadMotion"></output>
-            <input id="roadMotion" type="range" min="0" max="150" step="10" />
-          </label>
-          <label
-            >Graphics<select id="quality">
+            </select>
+          </div>
+          <div class="setting-row">
+            <label for="steerAssist">Countersteer assist</label>
+            <input id="steerAssist" name="steerAssist" type="checkbox" />
+          </div>
+          <div class="setting-row slider-row">
+            <label for="rivalStrength">Rival strength</label>
+            <div class="slider-box">
+              <input id="rivalStrength" name="rivalStrength" type="range" min="50" max="125" step="5" />
+              <output id="rivalStrengthOut" class="slider-thumb-val" for="rivalStrength"></output>
+            </div>
+          </div>
+          <div class="setting-row slider-row">
+            <label for="rivalComp">Rival competitiveness</label>
+            <div class="slider-box">
+              <input id="rivalComp" name="rivalComp" type="range" min="0" max="100" step="10" />
+              <output id="rivalCompOut" class="slider-thumb-val" for="rivalComp"></output>
+            </div>
+          </div>
+          <div class="setting-row">
+            <label for="smartRival">Smart AI rival (ML)</label>
+            <input id="smartRival" name="smartRival" type="checkbox" />
+          </div>
+          <div class="setting-row slider-row">
+            <label for="roadMotion">Road camera motion</label>
+            <div class="slider-box">
+              <input id="roadMotion" name="roadMotion" type="range" min="0" max="150" step="10" />
+              <output id="motionPercent" class="slider-thumb-val" for="roadMotion"></output>
+            </div>
+          </div>
+          <div class="setting-row">
+            <label for="quality">Graphics</label>
+            <select id="quality" name="quality">
               <option value="auto">Adaptive</option>
               <option value="high">High</option>
               <option value="low">Performance</option>
-            </select></label
-          >
-          <label
-            >Time of day<select id="daytime">
+            </select>
+          </div>
+          <div class="setting-row">
+            <label for="daytime">Time of day</label>
+            <select id="daytime" name="daytime">
               <option value="auto">Day / night cycle</option>
               <option value="day">Midday</option>
               <option value="sunset">Sunset</option>
               <option value="night">Night</option>
-            </select></label
-          >
-          <label
-            >Weather<select id="weather">
+            </select>
+          </div>
+          <div class="setting-row">
+            <label for="weather">Weather</label>
+            <select id="weather" name="weather">
               <option value="auto">Dynamic</option>
               <option value="clear">Clear</option>
               <option value="rain">Rain</option>
               <option value="fog">Mist</option>
-            </select></label
-          >
-          <label>Engine sound<input id="audio" type="checkbox" /></label>
-          <label>Haptics<input id="haptic" type="checkbox" /></label>
+            </select>
+          </div>
+          <div class="setting-row">
+            <label for="audio">Engine sound</label>
+            <input id="audio" name="audio" type="checkbox" />
+          </div>
+          <div class="setting-row">
+            <label for="haptic">Haptics</label>
+            <input id="haptic" name="haptic" type="checkbox" />
+          </div>
           <p id="hapticNote"></p>
-          <p>Hold brake at a stop to reverse. Manual mode uses an automatic clutch. <a href="credits.html" target="_blank" rel="noopener" style="color:#86efff">Credits &amp; licenses</a></p>
+          <p class="settings-foot">
+            Hold brake at a stop to reverse. Manual mode uses an automatic clutch.
+            <a class="inline-link" href="credits.html" target="_blank" rel="noopener">Credits &amp; licenses</a>
+          </p>
         </section>
         <section id="bindings" hidden></section>
-        <button class="action full" id="done">Done</button>
+        <button class="action full" id="done"><span>Done</span></button>
       </div>
       <section id="board" hidden>
         <div id="eventResult" hidden></div>
@@ -204,22 +246,22 @@
               height="540"
               aria-label="City street map and scenic route"
             ></canvas>
-            <select id="destination" aria-label="Fast travel destination">
+            <select id="destination" name="destination" aria-label="Fast travel destination">
               <option value="east">Scenic route</option>
               <option value=".012">Expressway</option>
               <option value=".24">Tunnel approach</option>
               <option value=".445">Mountain pass</option>
               <option value=".795">Countryside</option>
             </select>
-            <button id="explore">Fast travel →</button>
+            <button id="explore"><span>Fast travel →</span></button>
           </div>
           <div id="eventList"></div>
         </div>
-        <button id="freeDrive" class="action full">Free roam</button>
+        <button id="freeDrive" class="action full"><span>Free roam</span></button>
       </section>
       <section id="paused" class="stack">
         <p id="result"></p>
-        <button id="resume" class="action full">Resume</button>
+        <button id="resume" class="action full"><span>Resume</span></button>
         <button class="settings">Settings</button><button id="restart">Restart session</button
         ><button id="exit">Track selection</button>
       </section>

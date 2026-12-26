@@ -1824,3 +1824,65 @@ test('patrolling police roam smoothly across city streets for 60s without inters
     assert.equal(hitWall, false, `${tracks[ti].id} patrolling cruiser must not hit curb/wall while passing`)
   }
 })
+
+test('unified motorsport box theme covers all dropdowns, thumb-mounted slider boxes, dialogs, HUD, and credits without off-theme cyan', () => {
+  const html = fs.readFileSync(path.join(repoDir, 'index.html'), 'utf8')
+  const css = fs.readFileSync(path.join(repoDir, 'style.css'), 'utf8')
+  const js = fs.readFileSync(path.join(repoDir, 'main.js'), 'utf8')
+  const credits = fs.readFileSync(path.join(repoDir, 'credits.html'), 'utf8')
+
+  // 1. Accessible dialog labelling & loading progress bar
+  assert(/<dialog[^>]*id="panel"[^>]*aria-labelledby="panelTitle"/.test(html))
+  assert(/<h2[^>]*id="panelTitle"/.test(html))
+  assert(/class="load-bar"/.test(html))
+
+  // 2. All 5 progressive sliders wrapped in .slider-box with thumb-mounted .slider-thumb-val outputs
+  for (const [rangeId, outId] of [
+    ['sens', 'percent'],
+    ['steerAngle', 'steerAngleOut'],
+    ['rivalStrength', 'rivalStrengthOut'],
+    ['rivalComp', 'rivalCompOut'],
+    ['roadMotion', 'motionPercent'],
+  ]) {
+    const blockRe = new RegExp(
+      `<div class="slider-box">[\\s\\S]*?id="${rangeId}"[^>]*type="range"[\\s\\S]*?<output id="${outId}" class="slider-thumb-val" for="${rangeId}"></output>[\\s\\S]*?</div>`,
+    )
+    assert(blockRe.test(html), `Slider #${rangeId} must be wrapped in .slider-box with .slider-thumb-val #${outId}`)
+  }
+
+  // 3. Dynamic slider progress + thumb position sync in main.js
+  assert(js.includes('function syncSlider(el)'))
+  assert(js.includes('--slider-progress'))
+  assert(js.includes('--pct'))
+  assert(js.includes('syncAllSliders()'))
+
+  // 4. Unified branded dropdowns (base-select + fallback), thumb badge positioning, scrollbars, and modal overscroll containment
+  assert(css.includes('appearance: base-select'))
+  assert(css.includes('select::picker(select)'))
+  assert(css.includes('select::picker-icon'))
+  assert(css.includes('@supports not (appearance: base-select)'))
+  assert(css.includes('.slider-thumb-val'))
+  assert(css.includes('::-webkit-slider-runnable-track'))
+  assert(css.includes('::-moz-range-progress'))
+  assert(css.includes('scrollbar-color:'))
+  assert(css.includes('@supports not (scrollbar-color: auto)'))
+  assert(css.includes('dialog:modal'))
+  assert(css.includes('overscroll-behavior: contain'))
+
+  // 5. Credits page shares the same acid-lime + obsidian carbon box theme
+  assert(credits.includes('--lime: #c0ff23'))
+  assert(credits.includes('class="back-btn"'))
+  assert(credits.includes('class="box"'))
+
+  // 6. Zero legacy off-theme cyan/teal leftovers across UI markup, stylesheet, canvas maps, and credits
+  for (const [name, content] of [
+    ['index.html', html],
+    ['style.css', css],
+    ['main.js', js],
+    ['credits.html', credits],
+  ]) {
+    for (const stale of ['#86efff', '#57deff', '#65f1ff', '#1cf2ff', '#1b2c3b']) {
+      assert(!content.toLowerCase().includes(stale), `Stale off-theme color ${stale} found in ${name}`)
+    }
+  }
+})

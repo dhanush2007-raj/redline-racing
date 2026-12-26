@@ -142,6 +142,23 @@ function syncSimSettings() {
   sim.smartRival = settings.smartRival ?? DEFAULT_SMART_RIVAL
   sim.syncSteering(settings)
 }
+function syncSlider(el) {
+  if (!el) return
+  const min = Number(el.min || 0)
+  const max = Number(el.max || 100)
+  const val = Number(el.value || 0)
+  const pct = max > min ? clamp((val - min) / (max - min), 0, 1) : 0
+  el.style.setProperty('--attr-min', String(min))
+  el.style.setProperty('--attr-max', String(max))
+  el.style.setProperty('--control-value', String(val))
+  el.style.setProperty('--slider-progress', (pct * 100).toFixed(2) + '%')
+  el.closest('.slider-box')?.style.setProperty('--pct', pct.toFixed(4))
+}
+function syncAllSliders() {
+  for (const id of ['sens', 'steerAngle', 'rivalStrength', 'rivalComp', 'roadMotion']) {
+    syncSlider($(id))
+  }
+}
 function updateSteerAngleOutput() {
   const activeRace = sim ? sim.race : tracks[selected].race
   const autoDeg = activeRace ? AUTO_STEER_ANGLE.race : AUTO_STEER_ANGLE.street
@@ -156,6 +173,7 @@ function updateSteerAngleOutput() {
       ? 'Auto (' + autoDeg + ' degrees for current vehicle)'
       : activeDeg + ' degrees',
   )
+  syncSlider($('steerAngle'))
 }
 function save() {
   try {
@@ -163,11 +181,16 @@ function save() {
   } catch {}
   $('sound').innerHTML = icon(settings.audio ? 'sound' : 'mute')
   $('sound').setAttribute('aria-label', settings.audio ? 'Mute audio' : 'Enable audio')
+  $('sens').value = settings.sens
   $('percent').value = settings.sens + '%'
   updateSteerAngleOutput()
+  $('rivalStrength').value = settings.rivalStrength
   $('rivalStrengthOut').value = settings.rivalStrength + '%'
+  $('rivalComp').value = settings.rivalComp
   $('rivalCompOut').value = settings.rivalComp + '%'
+  $('roadMotion').value = settings.roadMotion
   $('motionPercent').value = settings.roadMotion + '%'
+  syncAllSliders()
   syncSimSettings()
   if (view) view.roadMotion = settings.roadMotion / 100
   $('touch').children[1].hidden = settings.trans !== 'manual'
@@ -230,7 +253,7 @@ function bindings() {
     const label = document.createElement('label'),
       btn = document.createElement('button')
     label.textContent = names[i]
-    btn.className = 'bind'
+    btn.className = 'bind' + (binding === action ? ' listening' : '')
     btn.textContent = binding === action ? 'Press a key…' : keyName(settings.keys[action])
     btn.onclick = () => {
       binding = action
@@ -300,6 +323,7 @@ document.querySelectorAll('.settings').forEach(
         save()
       }
       updateSteerAngleOutput()
+      syncAllSliders()
       $('hapticNote').textContent =
         navigator.vibrate || actuator()
           ? 'Vibration on bumps, impacts, curbs, gear changes and skids.'
@@ -750,7 +774,7 @@ function hud() {
         run.mapPath = path
       }
       m.lineWidth = 4
-      m.strokeStyle = '#65f1ff'
+      m.strokeStyle = '#c0ff23'
       m.stroke(run.mapPath)
     }
     if (gate) {
@@ -773,13 +797,13 @@ function hud() {
     if (c.hidden) continue
     if (!race && c.rival == null) continue
     const isSmart = !!(c.ml && sim.smartRival)
-    m.fillStyle = isSmart ? '#1cf2ff' : '#ff5442'
+    m.fillStyle = isSmart ? '#ffffff' : '#ff5442'
     m.beginPath()
     m.arc(c.x, c.z, isSmart ? 7.5 : 6, 0, Math.PI * 2)
     m.fill()
     if (isSmart) {
-      m.strokeStyle = '#ffffff'
-      m.lineWidth = 2
+      m.strokeStyle = '#c0ff23'
+      m.lineWidth = 2.5
       m.stroke()
     }
   }
@@ -902,13 +926,13 @@ function overview(id, stop) {
     c.strokeStyle = '#091320'
     c.stroke()
   }
-  city.lines.forEach((points) => line(points, '#647387', 7))
-  line(road.path, '#57deff', 9)
+  city.lines.forEach((points) => line(points, '#4b596e', 7))
+  line(road.path, '#c0ff23', 9)
   if (id === 'sprint') challenges.gates.forEach((g) => dot(g, '#c0ff23', 7))
   if (id === 'trap') dot(challenges.trap, '#ffb44b', 12)
-  if (event?.route) dot(road.at(road.length - 18), '#ff7351', 9)
-  dot(road.at(stop ?? (id === 'drift' ? city.length * 0.3 : 20)), '#c0ff23', 12)
-  dot(p, '#fff', 10)
+  if (event?.route) dot(road.at(road.length - 18), '#ff6b4a', 9)
+  dot(road.at(stop ?? (id === 'drift' ? city.length * 0.3 : 20)), '#ffffff', 11)
+  dot(p, '#c0ff23', 10)
   c.restore()
 }
 function showEvents(result) {
@@ -997,7 +1021,7 @@ function showEvents(result) {
     }
     $('eventList').append(button)
   }
-  $('freeDrive').textContent = events.run ? 'End challenge' : 'Free roam'
+  $('freeDrive').innerHTML = '<span>' + (events.run ? 'End challenge' : 'Free roam') + '</span>'
   $('freeDrive').onclick = () => {
     events.reset()
     resume()
