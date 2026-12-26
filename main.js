@@ -276,11 +276,13 @@ function bindings() {
   $('bindings').append(reset)
 }
 function dialog(title, options) {
+  cursor.closeSelects?.(false)
   $('board').hidden = true
   panel.querySelector('h2').textContent = title
   $('options').hidden = !options
   $('paused').hidden = options
   if (!panel.open) panel.showModal()
+  cursor.promoteTopLayer?.()
   panel.scrollTop = 0
 }
 document.querySelectorAll('.settings').forEach(
@@ -326,6 +328,8 @@ document.querySelectorAll('.settings').forEach(
       }
       updateSteerAngleOutput()
       syncAllSliders()
+      cursor.syncSelects?.()
+      cursor.promoteTopLayer?.()
       $('hapticNote').textContent =
         navigator.vibrate || actuator()
           ? 'Vibration on bumps, impacts, curbs, gear changes and skids.'
@@ -1029,6 +1033,7 @@ function showEvents(result) {
           ? '.445'
           : '.795'
   const stop = () => (dest.value === 'east' ? 22 : +dest.value * sim.city.region.length)
+  cursor.syncSelects?.()
   dest.onchange =
     dest.onfocus =
     dest.onmouseenter =

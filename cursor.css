@@ -1,190 +1,297 @@
 /* ==========================================================================
-   REDLINE MOTORSPORT CUSTOM CURSOR SYSTEM
-   - Simple, compact 19px hardware-layer SVG dart cursor (strictly on top of
-     EVERY browser layer: open <select> pickers, <dialog>, #loading, HUD & 3D)
-   - Zero outer corner brackets or clutter around the dart
-   - Compact bottom [ ‹ › ] pill during 3D camera orbit & slider drag
-   - Win celebration gold dart, pulsing star, badge & confetti burst from cursor
+   REDLINE TOP-LAYER CUSTOM SMALL POINTER (P2PDrop Architecture + Acid-Lime Box Theme)
+   - Dual popover="manual" layers (#cursorRipples + #customCursor) strictly on top of
+     every <dialog>, open custom dropdown (.rl-select-menu), #loading, HUD & 3D canvas
+   - Simple, compact 18px dart pointer (zero outer corner brackets)
+   - Full custom features: hover morph, high contrast on lime surfaces, click recoil +
+     expanding ripple, text I-beam, pulsing drag aura + bottom [ ‹ › ] pill, win celebration
    ========================================================================== */
 
-:root {
-  --rl-dart-default: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='19' height='19' viewBox='0 0 24 24'%3E%3Cpath d='M3.8 2.1L19.1 10.4Q21 11.4 18.9 12.2L11.5 13.6Q9.8 13.9 8.8 15.4L5.9 19.6Q4.6 21.3 4.2 19.1L2.2 3.8Q1.9 1.6 3.8 2.1Z' fill='%23070a0f' stroke='%23c0ff23' stroke-width='1.55' stroke-linejoin='round'/%3E%3C/svg%3E");
-  --rl-dart-contrast: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='19' height='19' viewBox='0 0 24 24'%3E%3Cpath d='M3.8 2.1L19.1 10.4Q21 11.4 18.9 12.2L11.5 13.6Q9.8 13.9 8.8 15.4L5.9 19.6Q4.6 21.3 4.2 19.1L2.2 3.8Q1.9 1.6 3.8 2.1Z' fill='%23070a0f' stroke='%23ffffff' stroke-width='1.65' stroke-linejoin='round'/%3E%3C/svg%3E");
-  --rl-dart-win: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='19' height='19' viewBox='0 0 24 24'%3E%3Cpath d='M3.8 2.1L19.1 10.4Q21 11.4 18.9 12.2L11.5 13.6Q9.8 13.9 8.8 15.4L5.9 19.6Q4.6 21.3 4.2 19.1L2.2 3.8Q1.9 1.6 3.8 2.1Z' fill='%23070a0f' stroke='%23ffd84d' stroke-width='1.75' stroke-linejoin='round'/%3E%3C/svg%3E");
+.custom-cursor,
+.cursor-ripples {
+  display: none;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  overflow: visible;
+}
+.custom-cursor::backdrop,
+.cursor-ripples::backdrop {
+  display: none;
+  background: transparent;
 }
 
 @media (hover: hover) and (pointer: fine) {
-  /* Native hardware cursor layer — always strictly above every browser layer, dialog, and dropdown picker */
-  html,
-  body,
-  dialog,
-  dialog::backdrop,
-  canvas,
-  #loading,
-  #hud {
-    cursor: var(--rl-dart-default) 2 2, auto;
+  html.custom-cursor-ready,
+  html.custom-cursor-ready *,
+  html.custom-cursor-ready *::before,
+  html.custom-cursor-ready *::after,
+  html.custom-cursor-ready dialog,
+  html.custom-cursor-ready dialog *,
+  html.custom-cursor-ready .rl-select-menu,
+  html.custom-cursor-ready .rl-select-menu * {
+    cursor: none !important;
   }
 
-  button,
-  a,
-  label,
-  select,
-  select::picker(select),
-  select::picker(select) *,
-  select option,
-  input[type='checkbox'],
-  input[type='range'],
-  .slider-box,
-  .slider-box input[type='range'],
-  .slider-box input[type='range']::-webkit-slider-thumb,
-  .slider-box input[type='range']::-moz-range-thumb,
-  #map.interactive {
-    cursor: var(--rl-dart-default) 2 2, pointer;
+  .custom-cursor,
+  .custom-cursor:popover-open {
+    display: block;
+    position: fixed;
+    margin: 0;
+    inset: 0 auto auto 0;
+    width: 1px;
+    height: 1px;
+    z-index: 2147483647;
+    pointer-events: none;
+    opacity: 0;
+    will-change: transform, opacity;
+    transition: opacity 150ms ease;
+  }
+  .custom-cursor.visible,
+  .custom-cursor.visible:popover-open {
+    opacity: 1;
   }
 
-  /* Crisp white-rimmed dark dart over solid acid-lime surfaces so contrast stays sharp */
-  #drive,
-  .action,
-  #explore,
-  .back-btn,
-  .tabs .active,
-  .chip[aria-pressed='true'],
-  select option:checked {
-    cursor: var(--rl-dart-contrast) 2 2, pointer;
+  /* Compact 18px simple rounded dart pointer */
+  .cursor-arrow {
+    width: 18px;
+    height: 18px;
+    display: block;
+    transform-origin: 2px 2px;
+    transition:
+      transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 120ms ease,
+      filter 160ms ease;
+    filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.72));
+  }
+  .cursor-shape {
+    fill: #0e1016;
+    stroke: #c0ff23;
+    transition: fill 150ms ease, stroke 150ms ease;
   }
 
-  /* Gold-rimmed dark dart during winning moments */
-  html.cursor-win,
-  html.cursor-win * {
-    cursor: var(--rl-dart-win) 2 2, auto;
+  /* Interactive pointer hover state */
+  .custom-cursor.is-pointer .cursor-arrow {
+    transform: scale(1.12);
+    filter: drop-shadow(0 2px 7px rgba(0, 0, 0, 0.75)) drop-shadow(0 0 6px rgba(192, 255, 35, 0.38));
+  }
+  .custom-cursor.is-pointer .cursor-shape {
+    fill: #c0ff23;
+    stroke: #070a0d;
+  }
+
+  /* Crisp dark dart with white rim over bright acid-lime buttons & active options */
+  .custom-cursor.is-on-lime .cursor-arrow {
+    transform: scale(1.12);
+    filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.8));
+  }
+  .custom-cursor.is-on-lime .cursor-shape {
+    fill: #070a0d;
+    stroke: #ffffff;
+  }
+
+  /* Click recoil */
+  .custom-cursor.is-clicking .cursor-arrow {
+    transform: scale(0.82) rotate(-6deg);
+  }
+
+  /* Soft pulsing aura during camera orbit / slider grab / win */
+  .cursor-aura {
+    position: absolute;
+    top: -6px;
+    left: -6px;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    border: 1.5px solid #c0ff23;
+    background: rgba(192, 255, 35, 0.14);
+    opacity: 0;
+    transform: scale(0.5);
+    transition:
+      opacity 160ms ease,
+      transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 160ms ease,
+      background 160ms ease;
+  }
+  .custom-cursor.is-grabbing .cursor-aura,
+  .custom-cursor.is-dragging .cursor-aura {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .custom-cursor.is-grabbing .cursor-aura,
+    .custom-cursor.is-dragging .cursor-aura,
+    .custom-cursor.is-win .cursor-aura {
+      animation: cursorGrabPulse 1.1s ease-in-out infinite;
+    }
+  }
+  .custom-cursor.is-grabbing .cursor-arrow,
+  .custom-cursor.is-dragging .cursor-arrow {
+    transform: scale(0.92) rotate(-10deg);
+  }
+  .custom-cursor.is-grabbing .cursor-shape,
+  .custom-cursor.is-dragging .cursor-shape {
+    fill: #c0ff23;
+    stroke: #070a0d;
+  }
+  @keyframes cursorGrabPulse {
+    0%,
+    100% {
+      transform: scale(1.04);
+      opacity: 0.9;
+    }
+    50% {
+      transform: scale(1.3);
+      opacity: 0.4;
+    }
+  }
+
+  /* Bottom compact skewed [ ‹ › ] pill during 3D camera orbit & slider movement */
+  .cursor-drag-pill {
+    position: absolute;
+    top: 22px;
+    left: 9px;
+    padding: 2px 7px 2px 8px;
+    border-radius: 4px;
+    background: rgba(9, 13, 22, 0.94);
+    border: 1.2px solid #c0ff23;
+    color: #c0ff23;
+    font: 800 12px/1 Barlow, Arial, sans-serif;
+    letter-spacing: 3px;
+    white-space: nowrap;
+    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.7), 0 0 8px rgba(192, 255, 35, 0.25);
+    opacity: 0;
+    transform: translateX(-50%) skewX(-10deg) scale(0.8);
+    transition: opacity 150ms ease, transform 170ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .custom-cursor.is-dragging .cursor-drag-pill,
+  .custom-cursor.is-grabbing .cursor-drag-pill {
+    opacity: 1;
+    transform: translateX(-50%) skewX(-10deg) scale(1);
+  }
+  .custom-cursor.is-win .cursor-drag-pill {
+    opacity: 0;
+  }
+
+  /* Text input I-beam morph */
+  .cursor-ibeam {
+    position: absolute;
+    top: -7px;
+    left: -1px;
+    width: 2px;
+    height: 18px;
+    border-radius: 2px;
+    background: #c0ff23;
+    box-shadow: 0 0 0 1px rgba(7, 10, 13, 0.65);
+    opacity: 0;
+    transform: scaleY(0.5);
+    transition: opacity 110ms ease, transform 130ms ease;
+  }
+  .custom-cursor.is-text .cursor-arrow {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  .custom-cursor.is-text .cursor-ibeam {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+
+  /* Win Celebration state (winning moments only — never loading/progress) */
+  .custom-cursor.is-win .cursor-shape {
+    fill: #ffd84d;
+    stroke: #070a0d;
+  }
+  .custom-cursor.is-win .cursor-arrow {
+    transform: scale(1.14);
+    filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.8)) drop-shadow(0 0 10px rgba(255, 216, 77, 0.8));
+  }
+  .custom-cursor.is-win .cursor-aura {
+    opacity: 1;
+    border-color: #ffd84d;
+    background: rgba(255, 216, 77, 0.2);
+  }
+  .cursor-win-star {
+    position: absolute;
+    top: -12px;
+    left: 14px;
+    font: 800 13px/1 Barlow, Arial, sans-serif;
+    color: #ffd84d;
+    text-shadow: 0 0 8px rgba(255, 216, 77, 0.9), 0 0 14px rgba(192, 255, 35, 0.5);
+    white-space: nowrap;
+    opacity: 0;
+    transform: scale(0.7);
+    transition: opacity 140ms ease, transform 160ms ease;
+  }
+  .custom-cursor.is-win .cursor-win-star {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+  .cursor-win-badge {
+    position: absolute;
+    top: 15px;
+    left: 16px;
+    padding: 2.5px 7px;
+    border-radius: 4px;
+    background: linear-gradient(135deg, #c0ff23, #ffd84d);
+    border: 1.5px solid #fff6b8;
+    color: #070a0d;
+    font: 800 10.5px/1.1 Barlow, Arial, sans-serif;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    white-space: nowrap;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.65), 0 0 16px rgba(255, 216, 77, 0.55);
+    opacity: 0;
+    transform: skewX(-10deg) scale(0.85);
+    transition: opacity 150ms ease, transform 170ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .cursor-win-badge.show {
+    opacity: 1;
+    transform: skewX(-10deg) scale(1);
+  }
+
+  /* Top-layer click ripple + win celebration burst container */
+  .cursor-ripples,
+  .cursor-ripples:popover-open {
+    display: block;
+    position: fixed;
+    margin: 0;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    z-index: 2147483646;
+    pointer-events: none;
+    overflow: hidden;
+  }
+  .cursor-ripple {
+    position: fixed;
+    width: 10px;
+    height: 10px;
+    margin-left: -5px;
+    margin-top: -5px;
+    border-radius: 50%;
+    border: 1.5px solid #c0ff23;
+    background: rgba(192, 255, 35, 0.16);
+    animation: cursorRippleOut 360ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+  .cursor-ripple.is-accent {
+    border-color: #ffd84d;
+    background: rgba(255, 216, 77, 0.2);
+  }
+  @keyframes cursorRippleOut {
+    0% {
+      transform: scale(0.6);
+      opacity: 0.95;
+    }
+    100% {
+      transform: scale(3.4);
+      opacity: 0;
+    }
   }
 }
 
-/* Lightweight Top-Layer Overlay ONLY for bottom [ ‹ › ] pill, click sparks & win celebration */
-#redlineCursor.rl-cursor {
-  position: fixed;
-  inset: 0;
-  width: 100vw;
-  height: 100vh;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  overflow: visible;
-  pointer-events: none;
-  z-index: 2147483647;
-  opacity: 0;
-  transition: opacity 0.14s ease;
-}
-#redlineCursor.rl-cursor::backdrop {
-  display: none;
-}
-#redlineCursor.rl-cursor.is-visible {
-  opacity: 1;
-}
-
-.rl-cursor-fx {
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  overflow: hidden;
-}
-
-.rl-cursor-anchor {
-  position: fixed;
-  top: 0;
-  left: 0;
-  width: 0;
-  height: 0;
-  pointer-events: none;
-  will-change: transform;
-  z-index: 4;
-}
-
-/* Compact bottom [ ‹ › ] pill directly below cursor during 3D camera orbit & slider drag */
-.rl-move-pill {
-  position: absolute;
-  top: 22px;
-  left: 8px;
-  padding: 2px 7px 2px 8px;
-  border-radius: 3px;
-  background: rgba(9, 13, 22, 0.94);
-  border: 1.2px solid #c0ff23;
-  color: #c0ff23;
-  font: 800 12px/1 Barlow, Arial, sans-serif;
-  letter-spacing: 3px;
-  white-space: nowrap;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.7), 0 0 8px rgba(192, 255, 35, 0.22);
-  opacity: 0;
-  transform: translateX(-50%) skewX(-10deg) scale(0.75);
-  transition: opacity 0.14s ease, transform 0.16s ease;
-  pointer-events: none;
-}
-.rl-cursor[data-state='drag'] .rl-move-pill,
-.rl-cursor[data-state='slider'] .rl-move-pill {
-  opacity: 1;
-  transform: translateX(-50%) skewX(-10deg) scale(1);
-}
-
-/* Custom Win Celebration Star & Badge Directly In Cursor (winning moments only) */
-.rl-win-star {
-  position: absolute;
-  top: -12px;
-  left: 14px;
-  font: 800 13px/1 Barlow, Arial, sans-serif;
-  color: #ffd84d;
-  text-shadow: 0 0 8px rgba(255, 216, 77, 0.85), 0 0 14px rgba(192, 255, 35, 0.55);
-  white-space: nowrap;
-  opacity: 0;
-  transform: scale(0.7);
-  transition: opacity 0.14s ease, transform 0.16s ease;
-  pointer-events: none;
-}
-.rl-cursor.is-win .rl-win-star {
-  opacity: 1;
-  transform: scale(1.08);
-}
-@media (prefers-reduced-motion: no-preference) {
-  .rl-cursor.is-win .rl-win-star {
-    animation: rlWinStarPulse 0.9s ease-in-out infinite;
-  }
-}
-@keyframes rlWinStarPulse {
-  0%,
-  100% {
-    transform: scale(1) rotate(-8deg);
-  }
-  50% {
-    transform: scale(1.24) rotate(10deg);
-  }
-}
-
-.rl-cursor-badge {
-  position: fixed;
-  top: 0;
-  left: 0;
-  padding: 2.5px 7px;
-  border-radius: 4px;
-  background: linear-gradient(135deg, #c0ff23, #ffd84d);
-  border: 1.5px solid #fff6b8;
-  color: #070a0d;
-  font: 800 10.5px/1.1 Barlow, Arial, sans-serif;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  white-space: nowrap;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.65), 0 0 16px rgba(255, 216, 77, 0.55);
-  opacity: 0;
-  pointer-events: none;
-  will-change: transform;
-  z-index: 4;
-  transition: opacity 0.16s ease;
-}
-.rl-cursor-badge.show {
-  opacity: 1;
-}
-
-/* GPU-Composited Action Sparks & Win Celebration Confetti Shards */
+/* Win Celebration Confetti & Shockwave Shards inside #cursorRipples */
 .rl-particle {
   position: fixed;
   top: 0;
@@ -192,10 +299,9 @@
   pointer-events: none;
   will-change: transform, opacity;
 }
-.rl-particle.pulse,
 .rl-particle.win-ring {
-  width: var(--p-size, 22px);
-  height: var(--p-size, 22px);
+  width: var(--p-size, 72px);
+  height: var(--p-size, 72px);
   border-radius: 5px;
   border: 2px solid var(--p-col, #c0ff23);
   box-shadow: 0 0 12px var(--p-col, #c0ff23);
@@ -220,4 +326,140 @@
   background: var(--p-col, #ffd84d);
   clip-path: polygon(50% 0%, 63% 35%, 100% 38%, 72% 60%, 82% 96%, 50% 74%, 18% 96%, 28% 60%, 0% 38%, 37% 35%);
   box-shadow: 0 0 9px rgba(255, 216, 77, 0.65);
+}
+
+/* ==========================================================================
+   ENHANCED TOP-LAYER CARBON & ACID-LIME BOX DROPDOWNS
+   (Allows #customCursor popover="manual" to stay strictly ABOVE open dropdowns!)
+   ========================================================================== */
+.rl-select {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+.rl-native-select {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  padding: 0 !important;
+  margin: -1px !important;
+  overflow: hidden !important;
+  clip-path: inset(50%) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+  pointer-events: none !important;
+}
+.rl-select-trigger {
+  width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  padding: 8px 12px;
+  border-radius: var(--radius-box, 5px);
+  border: 1.5px solid var(--lime-border, rgba(192, 255, 35, 0.38));
+  border-left: 3.5px solid var(--lime, #c0ff23);
+  background: var(--box-bg, #0a0f18);
+  color: var(--text, #f3f7ff);
+  font: 700 13.5px/1.2 Barlow, Arial, sans-serif;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  transition: border-color 0.16s, background 0.16s, box-shadow 0.16s;
+}
+.rl-select-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rl-select-trigger:hover,
+.rl-select.open .rl-select-trigger {
+  border-color: var(--lime, #c0ff23);
+  background: var(--box-bg-hover, #172133);
+  box-shadow: 0 0 14px rgba(192, 255, 35, 0.18);
+}
+.rl-select-chevron {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--lime, #c0ff23);
+  transition: transform 0.16s ease;
+}
+.rl-select.open .rl-select-chevron {
+  transform: rotate(180deg);
+}
+
+.rl-select-menu {
+  margin: 0;
+  padding: 5px;
+  position: fixed;
+  inset: auto;
+  background: var(--box-bg, #0a0f18);
+  color: var(--text, #f3f7ff);
+  border: 1.5px solid var(--lime, #c0ff23);
+  border-radius: 6px;
+  box-shadow:
+    0 18px 42px rgba(0, 0, 0, 0.85),
+    0 0 0 1px rgba(192, 255, 35, 0.2);
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+  max-height: min(300px, 60dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: rgba(192, 255, 35, 0.45) transparent;
+  scrollbar-width: thin;
+}
+.rl-select-menu:popover-open {
+  display: flex;
+}
+.rl-select-menu::backdrop {
+  display: none;
+}
+.rl-select-option {
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 4px;
+  color: #e4ecfa;
+  background: transparent;
+  font: 700 13.5px/1.25 Barlow, Arial, sans-serif;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  text-align: left;
+  transition: background 0.12s, color 0.12s;
+}
+.rl-opt-check {
+  width: 13px;
+  flex-shrink: 0;
+  opacity: 0;
+  font-weight: 900;
+}
+.rl-select-option:hover,
+.rl-select-option:focus-visible {
+  background: rgba(192, 255, 35, 0.18);
+  color: #ffffff;
+  outline: none;
+}
+.rl-select-option.active {
+  background: var(--lime, #c0ff23);
+  color: #070a0d;
+  font-weight: 800;
+}
+.rl-select-option.active .rl-opt-check {
+  opacity: 1;
+  color: #070a0d;
+}
+
+@media (max-width: 730px) {
+  #board .rl-select-trigger {
+    min-height: 34px;
+    padding: 5px 10px;
+    font-size: 12.5px;
+  }
 }

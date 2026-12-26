@@ -1,26 +1,27 @@
-// Unified Redline Motorsport Custom Cursor Engine
-// - Hardware-layer compact 19px SVG dart cursor (cursor: url(...) — strictly on top of
-//   EVERY browser layer including open <select> pickers, <dialog> modals, #loading & canvases)
-// - Zero corner brackets or surrounding clutter
-// - Bottom skewed [ ‹ › ] pill during 3D camera orbit & slider drag
-// - Never duplicates on-screen progress or loading readouts on the cursor
-// - Win celebration gold dart, star, badge & confetti burst launched directly from cursor
+// Redline Racing Top-Layer Custom Cursor & Custom Dropdown Stack
+// Architecture adapted from P2PDrop's proven dual-popover top-layer pointer:
+// - Dual popover="manual" layers (#cursorRipples + #customCursor) promoted strictly above
+//   every <dialog>, open custom dropdown menu (.rl-select-menu), #loading, HUD, and 3D canvas
+// - Compact 18px simple rounded dart arrow (zero outer corner brackets)
+// - Full custom cursor features: hover morph, high-contrast over lime buttons, click recoil +
+//   expanding ripple, text I-beam, grab/orbit pulsing aura + bottom [ ‹ › ] drag pill, and
+//   win celebration confetti/shockwaves + badge (never duplicating on-screen loading/progress)
+
+const ARROW_PATH =
+  'M4.4 2.8 L20.6 9.8 Q22.2 10.6 20.8 11.7 L14.2 14.4 Q13.4 14.8 13.0 15.6 L10.8 21.2 Q9.9 22.8 8.9 21.1 L2.7 4.4 Q2.1 2.4 4.4 2.8 Z'
+
+const INTERACTIVE_SEL =
+  "button, a, summary, [role='button'], [role='option'], .card, .event, .bind, .chip, .round, .rl-select-trigger, .rl-select-option, .slider-box, input[type='range'], input[type='checkbox'], label, #map.interactive"
+
+const ON_LIME_SEL =
+  "#drive, .action, #explore, .back-btn, .tabs .active, .chip[aria-pressed='true'], .rl-select-option.active, .bind.listening, #touch [data-key='gas']"
+
+const TEXT_SEL = "input[type='text'], input[type='password'], input[type='search'], input[type='email'], textarea"
 
 const WIN_COLORS = ['#c0ff23', '#ffd84d', '#ffffff', '#d8ff6e', '#ffcf33']
-const SPARK_COLORS = ['#c0ff23', '#e4ff92', '#ffffff']
 
 function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v))
-}
-
-function detectAction(target) {
-  if (!target || !(target instanceof Element)) return 'default'
-  if (target.closest('.slider-box, input[type="range"]')) return 'slider'
-  if (target.closest('select, option')) return 'select'
-  if (target.closest('#drive, .action, #explore, .back-btn')) return 'drive'
-  if (target.closest('button, a, .card, .event, input[type="checkbox"], label, #map.interactive, [role="button"]'))
-    return 'button'
-  return 'default'
 }
 
 function isScreenLoadingVisible() {
@@ -35,106 +36,114 @@ export function initCustomCursor() {
       celebrate() {},
       setDriving() {},
       promoteTopLayer() {},
+      syncSelects() {},
+      closeSelects() {},
       getState: () => ({ active: false, state: 'default' }),
     }
   }
   if (window.__redlineCursorInstance) return window.__redlineCursorInstance
 
-  const finePointer = window.matchMedia?.('(hover: hover) and (pointer: fine)')
-  const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')
+  const supportsPopover = typeof HTMLElement !== 'undefined' && typeof HTMLElement.prototype.showPopover === 'function'
+  const isFinePointer = () => !window.matchMedia || window.matchMedia('(hover: hover) and (pointer: fine)').matches
+  const isReduced = () => !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
 
-  // Top-layer FX overlay ONLY for bottom [ ‹ › ] drag pill, subtle click sparks, and win celebration
-  // The dart pointer itself is rendered natively by the browser's hardware cursor layer (CSS cursor: url(...))
-  // so it is ALWAYS strictly on top of open <select> dropdowns, <dialog> modals, and every page element.
-  const root = document.createElement('div')
-  root.id = 'redlineCursor'
-  root.className = 'rl-cursor'
-  root.setAttribute('aria-hidden', 'true')
-  root.dataset.state = 'default'
-  root.dataset.action = 'default'
-  const supportsPopover = typeof root.showPopover === 'function'
-  if (supportsPopover) root.setAttribute('popover', 'manual')
+  // 1. Create dual top-layer popover containers (exact P2PDrop architecture)
+  const ripplesEl = document.createElement('div')
+  ripplesEl.id = 'cursorRipples'
+  ripplesEl.className = 'cursor-ripples'
+  ripplesEl.setAttribute('aria-hidden', 'true')
+  if (supportsPopover) ripplesEl.setAttribute('popover', 'manual')
 
-  root.innerHTML =
-    '<div class="rl-cursor-fx"></div>' +
-    '<div class="rl-cursor-anchor">' +
-    '<span class="rl-move-pill">‹ ›</span>' +
-    '<span class="rl-win-star">★</span>' +
-    '</div>' +
-    '<div class="rl-cursor-badge"></div>'
+  const cursorEl = document.createElement('div')
+  cursorEl.id = 'customCursor'
+  cursorEl.className = 'custom-cursor'
+  cursorEl.setAttribute('aria-hidden', 'true')
+  cursorEl.dataset.state = 'default'
+  if (supportsPopover) cursorEl.setAttribute('popover', 'manual')
 
-  document.body.append(root)
+  cursorEl.innerHTML =
+    '<span class="cursor-aura"></span>' +
+    '<svg class="cursor-arrow" viewBox="0 0 24 24" fill="none" aria-hidden="true">' +
+    '<path class="cursor-shape" d="' +
+    ARROW_PATH +
+    '" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"/>' +
+    '</svg>' +
+    '<span class="cursor-ibeam"></span>' +
+    '<span class="cursor-drag-pill" id="cursorDragPill">‹ ›</span>' +
+    '<span class="cursor-win-star">★</span>' +
+    '<span class="cursor-win-badge" id="cursorWinBadge"></span>'
 
-  const fxLayer = root.querySelector('.rl-cursor-fx')
-  const anchorEl = root.querySelector('.rl-cursor-anchor')
-  const badgeEl = root.querySelector('.rl-cursor-badge')
+  document.body.append(ripplesEl, cursorEl)
 
-  let active = false
+  const winBadgeEl = cursorEl.querySelector('#cursorWinBadge')
+
+  let cursorEnabled = false
   let visible = false
   let draggingCanvas = false
-  let action = 'default'
+  let grabbingSlider = false
   let winUntil = 0
   let winLabel = ''
-  let pressed = false
+  let x = Math.round(window.innerWidth * 0.5)
+  let y = Math.round(window.innerHeight * 0.5)
   let rafId = 0
   let lastFrame = 0
   let lastTrailTime = 0
 
-  let x = Math.round(window.innerWidth * 0.5)
-  let y = Math.round(window.innerHeight * 0.5)
-
   const particles = []
-  const MAX_PARTICLES = 56
+  const MAX_PARTICLES = 52
 
-  function isReduced() {
-    return !!reducedMotion?.matches
-  }
-
-  function promoteTopLayer() {
-    if (!supportsPopover || !root.isConnected) return
-    if (document.querySelector('select:open')) return
+  function promoteCursorToTopLayer() {
+    if (!cursorEnabled || !supportsPopover) return
     try {
-      if (root.matches(':popover-open')) root.hidePopover()
-      root.showPopover()
+      if (ripplesEl.matches(':popover-open')) ripplesEl.hidePopover()
+      ripplesEl.showPopover()
+    } catch {}
+    try {
+      if (cursorEl.matches(':popover-open')) cursorEl.hidePopover()
+      cursorEl.showPopover()
     } catch {}
   }
 
-  function syncStateClasses() {
-    const now = performance.now()
-    const screenLoading = isScreenLoadingVisible()
-    const inWin = now < winUntil && !screenLoading
-    const mode = inWin ? 'win' : draggingCanvas ? 'drag' : action
-    root.dataset.state = mode
-    root.dataset.action = action
-    root.classList.toggle('is-visible', visible && active)
-    root.classList.toggle('is-pressed', pressed)
-    root.classList.toggle('is-win', inWin)
-    root.classList.toggle('is-dragging', draggingCanvas && !screenLoading)
-    document.documentElement.classList.toggle('cursor-win', inWin)
-
-    if (inWin && winLabel) {
-      badgeEl.textContent = winLabel
-      badgeEl.classList.add('show')
-    } else {
-      badgeEl.textContent = ''
-      badgeEl.classList.remove('show')
-    }
-  }
-
-  function enableDesktopFx() {
-    if (active) return
-    if (finePointer && !finePointer.matches) return
-    active = true
-    promoteTopLayer()
-    syncStateClasses()
-  }
-
-  function disableDesktopFx() {
-    if (!active && !visible) return
-    active = false
+  function disableCustomCursor() {
+    cursorEnabled = false
     visible = false
-    root.classList.remove('is-visible')
-    document.documentElement.classList.remove('cursor-win')
+    draggingCanvas = false
+    grabbingSlider = false
+    document.documentElement.classList.remove('custom-cursor-ready')
+    cursorEl.classList.remove('visible', 'is-clicking', 'is-grabbing', 'is-dragging', 'is-pointer', 'is-on-lime', 'is-text', 'is-win')
+  }
+
+  function activateOnFirstMouse() {
+    if (cursorEnabled || !supportsPopover || !isFinePointer()) return
+    cursorEnabled = true
+    document.documentElement.classList.add('custom-cursor-ready')
+    promoteCursorToTopLayer()
+  }
+
+  function updatePos(nx, ny) {
+    x = nx
+    y = ny
+    cursorEl.style.transform = `translate3d(${x}px, ${y}px, 0)`
+    visible = true
+    cursorEl.classList.add('visible')
+  }
+
+  function syncWinState() {
+    const now = performance.now()
+    const inWin = now < winUntil && !isScreenLoadingVisible()
+    cursorEl.classList.toggle('is-win', inWin)
+    if (inWin && winLabel) {
+      winBadgeEl.textContent = winLabel
+      winBadgeEl.classList.add('show')
+    } else {
+      winBadgeEl.textContent = ''
+      winBadgeEl.classList.remove('show')
+    }
+    if (inWin) cursorEl.dataset.state = 'win'
+    else if (draggingCanvas || grabbingSlider) cursorEl.dataset.state = 'drag'
+    else if (cursorEl.classList.contains('is-slider')) cursorEl.dataset.state = 'slider'
+    else if (cursorEl.classList.contains('is-pointer')) cursorEl.dataset.state = 'pointer'
+    else cursorEl.dataset.state = 'default'
   }
 
   function spawnParticle(opts) {
@@ -144,66 +153,37 @@ export function initCustomCursor() {
       old.el.remove()
     }
     const el = document.createElement('span')
-    el.className = 'rl-particle ' + (opts.kind || 'shard')
+    el.className = 'rl-particle ' + (opts.kind || 'confetti')
     if (opts.color) el.style.setProperty('--p-col', opts.color)
     if (opts.size) el.style.setProperty('--p-size', opts.size + 'px')
-    fxLayer.append(el)
+    ripplesEl.appendChild(el)
     particles.push({
       el,
       x: opts.x,
       y: opts.y,
       vx: opts.vx || 0,
       vy: opts.vy || 0,
-      g: opts.g ?? 340,
-      drag: opts.drag ?? 0.94,
+      g: opts.g ?? 350,
+      drag: opts.drag ?? 0.95,
       rot: opts.rot ?? Math.random() * 360,
       vrot: opts.vrot ?? (Math.random() - 0.5) * 420,
       age: 0,
-      life: opts.life ?? 0.7,
-      kind: opts.kind || 'shard',
+      life: opts.life ?? 0.9,
+      kind: opts.kind || 'confetti',
       scale0: opts.scale0 ?? 1,
-      scale1: opts.scale1 ?? 0.2,
+      scale1: opts.scale1 ?? 0.3,
     })
     ensureLoop()
   }
 
-  function spawnClickBurst(cx, cy, accent = false) {
+  function spawnClickRipple(cx, cy, accent = false) {
     if (isReduced()) return
-    spawnParticle({
-      kind: 'pulse',
-      x: cx,
-      y: cy,
-      vx: 0,
-      vy: 0,
-      g: 0,
-      drag: 1,
-      rot: 0,
-      vrot: 0,
-      life: 0.28,
-      color: accent ? '#ffd84d' : '#c0ff23',
-      size: accent ? 30 : 22,
-      scale0: 0.35,
-      scale1: 1.35,
-    })
-    const count = accent ? 6 : 4
-    for (let i = 0; i < count; i++) {
-      const a = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.45
-      const spd = (accent ? 105 : 75) + Math.random() * 68
-      spawnParticle({
-        kind: 'spark',
-        x: cx,
-        y: cy,
-        vx: Math.cos(a) * spd,
-        vy: Math.sin(a) * spd - 18,
-        g: 220,
-        drag: 0.91,
-        life: 0.26 + Math.random() * 0.14,
-        color: SPARK_COLORS[i % SPARK_COLORS.length],
-        size: 4 + Math.random() * 2,
-        scale0: 1,
-        scale1: 0.1,
-      })
-    }
+    const ripple = document.createElement('span')
+    ripple.className = 'cursor-ripple' + (accent ? ' is-accent' : '')
+    ripple.style.left = `${cx}px`
+    ripple.style.top = `${cy}px`
+    ripplesEl.appendChild(ripple)
+    setTimeout(() => ripple.remove(), 380)
   }
 
   function celebrate(options = {}) {
@@ -213,20 +193,15 @@ export function initCustomCursor() {
     winLabel = label
     winUntil = Math.max(winUntil, performance.now() + durationMs)
 
-    if (active || !finePointer || finePointer.matches) {
-      enableDesktopFx()
-      promoteTopLayer()
-      if (!visible) {
-        x = Math.round(window.innerWidth * 0.5)
-        y = Math.round(window.innerHeight * 0.42)
-        visible = true
-      }
+    if (supportsPopover && isFinePointer()) {
+      activateOnFirstMouse()
+      promoteCursorToTopLayer()
+      if (!visible) updatePos(Math.round(window.innerWidth * 0.5), Math.round(window.innerHeight * 0.42))
     }
-    syncStateClasses()
-    renderAnchor()
+    syncWinState()
 
     const bx = visible ? x : Math.round(window.innerWidth * 0.5)
-    const by = visible ? y : Math.round(window.innerHeight * 0.38)
+    const by = visible ? y : Math.round(window.innerHeight * 0.4)
 
     if (!isReduced()) {
       spawnParticle({
@@ -286,19 +261,6 @@ export function initCustomCursor() {
     ensureLoop()
   }
 
-  function setLoading(isLoading) {
-    if (isLoading && active) promoteTopLayer()
-    syncStateClasses()
-  }
-
-  function setDriving() {}
-
-  function renderAnchor() {
-    anchorEl.style.transform = 'translate3d(' + x.toFixed(1) + 'px,' + y.toFixed(1) + 'px,0)'
-    badgeEl.style.transform =
-      'translate3d(' + (x + 17).toFixed(1) + 'px,' + (y + 13).toFixed(1) + 'px,0) skewX(-10deg)'
-  }
-
   function tick(now) {
     rafId = 0
     const dt = lastFrame ? clamp((now - lastFrame) / 1000, 0.001, 0.05) : 1 / 60
@@ -307,7 +269,7 @@ export function initCustomCursor() {
     if (winUntil && now >= winUntil) {
       winUntil = 0
       winLabel = ''
-      syncStateClasses()
+      syncWinState()
     }
 
     for (let i = particles.length - 1; i >= 0; i--) {
@@ -327,61 +289,252 @@ export function initCustomCursor() {
       p.rot += p.vrot * dt
       const sc = p.scale0 + (p.scale1 - p.scale0) * t
       const op = t < 0.12 ? t / 0.12 : Math.max(0, 1 - Math.pow((t - 0.12) / 0.88, 1.5))
-      if (p.kind === 'pulse' || p.kind === 'win-ring') {
-        p.el.style.transform =
-          'translate3d(' +
-          p.x.toFixed(1) +
-          'px,' +
-          p.y.toFixed(1) +
-          'px,0) translate(-50%,-50%) skewX(-10deg) scale(' +
-          sc.toFixed(3) +
-          ')'
+      if (p.kind === 'win-ring') {
+        p.el.style.transform = `translate3d(${p.x.toFixed(1)}px,${p.y.toFixed(1)}px,0) translate(-50%,-50%) skewX(-10deg) scale(${sc.toFixed(3)})`
       } else {
-        p.el.style.transform =
-          'translate3d(' +
-          p.x.toFixed(1) +
-          'px,' +
-          p.y.toFixed(1) +
-          'px,0) rotate(' +
-          p.rot.toFixed(1) +
-          'deg) scale(' +
-          sc.toFixed(3) +
-          ')'
+        p.el.style.transform = `translate3d(${p.x.toFixed(1)}px,${p.y.toFixed(1)}px,0) rotate(${p.rot.toFixed(1)}deg) scale(${sc.toFixed(3)})`
       }
       p.el.style.opacity = op.toFixed(3)
     }
 
-    if (particles.length > 0 || now < winUntil) {
-      ensureLoop()
-    } else {
-      lastFrame = 0
-    }
+    if (particles.length > 0 || now < winUntil) ensureLoop()
+    else lastFrame = 0
   }
 
   function ensureLoop() {
     if (!rafId) rafId = requestAnimationFrame(tick)
   }
 
+  // 2. Custom Top-Layer Box Dropdowns (P2PDrop pattern: dropdown opens as top-layer popover,
+  //    then promoteCursorToTopLayer() places #customCursor strictly ON TOP of the open menu!)
+  const selectControllers = []
+  let openSelectCtrl = null
+
+  function closeAllSelects(restoreFocus = false) {
+    if (!openSelectCtrl) return
+    const ctrl = openSelectCtrl
+    openSelectCtrl = null
+    ctrl.close(restoreFocus)
+  }
+
+  function enhanceSelect(selectEl) {
+    if (!supportsPopover || selectEl.dataset.rlEnhanced === '1') return
+    selectEl.dataset.rlEnhanced = '1'
+
+    const wrap = document.createElement('div')
+    wrap.className = 'rl-select'
+
+    const trigger = document.createElement('button')
+    trigger.type = 'button'
+    trigger.className = 'rl-select-trigger'
+    trigger.setAttribute('aria-haspopup', 'listbox')
+    trigger.setAttribute('aria-expanded', 'false')
+    if (selectEl.getAttribute('aria-label')) {
+      trigger.setAttribute('aria-label', selectEl.getAttribute('aria-label'))
+    }
+    trigger.innerHTML =
+      '<span class="rl-select-label"></span>' +
+      '<svg class="rl-select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>'
+
+    const labelSpan = trigger.querySelector('.rl-select-label')
+
+    const menu = document.createElement('div')
+    menu.className = 'rl-select-menu'
+    menu.setAttribute('role', 'listbox')
+    menu.setAttribute('popover', 'manual')
+    if (selectEl.id) menu.dataset.for = selectEl.id
+
+    const optionButtons = []
+
+    function rebuildOptions() {
+      menu.replaceChildren()
+      optionButtons.length = 0
+      Array.from(selectEl.options).forEach((opt) => {
+        const btn = document.createElement('button')
+        btn.type = 'button'
+        btn.className = 'rl-select-option'
+        btn.setAttribute('role', 'option')
+        btn.dataset.value = opt.value
+        btn.innerHTML = '<span class="rl-opt-check" aria-hidden="true">✓</span><span></span>'
+        btn.lastChild.textContent = opt.textContent
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation()
+          const changed = selectEl.value !== opt.value
+          selectEl.value = opt.value
+          syncUI()
+          closeAllSelects(true)
+          if (changed) {
+            selectEl.dispatchEvent(new Event('input', { bubbles: true }))
+            selectEl.dispatchEvent(new Event('change', { bubbles: true }))
+          }
+        })
+        menu.appendChild(btn)
+        optionButtons.push(btn)
+      })
+    }
+
+    function syncUI() {
+      const selected = selectEl.selectedOptions[0] || selectEl.options[0]
+      labelSpan.textContent = selected ? selected.textContent : ''
+      optionButtons.forEach((btn) => {
+        const active = selected && btn.dataset.value === selected.value
+        btn.classList.toggle('active', !!active)
+        btn.setAttribute('aria-selected', String(!!active))
+      })
+    }
+
+    function positionMenu() {
+      const rect = trigger.getBoundingClientRect()
+      const minW = Math.max(rect.width, 168)
+      menu.style.minWidth = `${minW}px`
+      menu.style.left = `${clamp(rect.left, 8, Math.max(8, window.innerWidth - minW - 8))}px`
+      const menuH = menu.offsetHeight || Math.min(280, optionButtons.length * 40 + 12)
+      const spaceBelow = window.innerHeight - rect.bottom - 10
+      const spaceAbove = rect.top - 10
+      const openUp = spaceBelow < menuH && spaceAbove > spaceBelow
+      const top = openUp ? Math.max(8, rect.top - menuH - 6) : Math.min(window.innerHeight - menuH - 8, rect.bottom + 6)
+      menu.style.top = `${top}px`
+    }
+
+    function open() {
+      if (openSelectCtrl && openSelectCtrl !== ctrl) closeAllSelects(false)
+      syncUI()
+      try {
+        if (!menu.matches(':popover-open')) menu.showPopover()
+      } catch {}
+      positionMenu()
+      wrap.classList.add('open')
+      trigger.setAttribute('aria-expanded', 'true')
+      openSelectCtrl = ctrl
+      // CRITICAL: Promote custom cursor ABOVE the newly opened dropdown popover!
+      promoteCursorToTopLayer()
+      const activeBtn = optionButtons.find((b) => b.classList.contains('active')) || optionButtons[0]
+      activeBtn?.focus({ preventScroll: true })
+    }
+
+    function close(restoreFocus = false) {
+      wrap.classList.remove('open')
+      trigger.setAttribute('aria-expanded', 'false')
+      try {
+        if (menu.matches(':popover-open')) menu.hidePopover()
+      } catch {}
+      if (restoreFocus) trigger.focus({ preventScroll: true })
+      promoteCursorToTopLayer()
+    }
+
+    trigger.addEventListener('click', (ev) => {
+      ev.stopPropagation()
+      if (openSelectCtrl === ctrl) closeAllSelects(true)
+      else open()
+    })
+
+    // Forward hover/focus on #destination trigger so route preview stays live
+    trigger.addEventListener('mouseenter', () => {
+      selectEl.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }))
+    })
+    trigger.addEventListener('focus', () => {
+      selectEl.dispatchEvent(new FocusEvent('focus', { bubbles: false }))
+    })
+
+    trigger.addEventListener('keydown', (ev) => {
+      if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp' || ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault()
+        open()
+      }
+    })
+
+    menu.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault()
+        ev.stopPropagation()
+        closeAllSelects(true)
+        return
+      }
+      if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+        ev.preventDefault()
+        const idx = optionButtons.indexOf(document.activeElement)
+        const next = (idx + (ev.key === 'ArrowDown' ? 1 : -1) + optionButtons.length) % optionButtons.length
+        optionButtons[next]?.focus()
+      } else if (ev.key === 'Tab') {
+        closeAllSelects(false)
+      }
+    })
+
+    // Clicking the associated <label for="..."> opens/focuses the custom dropdown trigger
+    if (selectEl.id) {
+      const lbl = document.querySelector(`label[for="${selectEl.id}"]`)
+      if (lbl) {
+        lbl.addEventListener('click', (ev) => {
+          ev.preventDefault()
+          trigger.focus()
+          open()
+        })
+      }
+    }
+
+    selectEl.parentNode.insertBefore(wrap, selectEl)
+    wrap.appendChild(selectEl)
+    selectEl.classList.add('rl-native-select')
+    selectEl.tabIndex = -1
+    wrap.appendChild(trigger)
+    // Keep menu inside the same modal <dialog> subtree so showModal() never marks it inert,
+    // while popover="manual" still promotes it cleanly to the top layer unclipped!
+    ;(selectEl.closest('dialog') || document.body).appendChild(menu)
+
+    rebuildOptions()
+    syncUI()
+
+    const ctrl = { selectEl, wrap, trigger, menu, open, close, syncUI }
+    selectControllers.push(ctrl)
+  }
+
+  function syncSelects() {
+    for (const c of selectControllers) c.syncUI()
+  }
+
+  if (supportsPopover) {
+    document.querySelectorAll('select').forEach(enhanceSelect)
+  }
+
+  // Close open custom dropdown on outside pointerdown, scroll, or resize
+  window.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (openSelectCtrl) {
+        const t = e.target instanceof Element ? e.target : null
+        if (!t || (!openSelectCtrl.wrap.contains(t) && !openSelectCtrl.menu.contains(t))) {
+          closeAllSelects(false)
+        }
+      }
+    },
+    { capture: true, passive: true },
+  )
+  window.addEventListener('resize', () => closeAllSelects(false))
+  document.querySelectorAll('dialog').forEach((dlg) => {
+    dlg.addEventListener('scroll', () => closeAllSelects(false), { passive: true })
+  })
+
+  // 3. Pointer event listeners (exact P2PDrop flow + Redline drag/slider/win states)
   window.addEventListener(
     'pointermove',
     (e) => {
-      if (e.pointerType === 'touch') {
-        disableDesktopFx()
-        return
-      }
-      enableDesktopFx()
-      x = e.clientX
-      y = e.clientY
-      const firstShow = !visible
-      visible = true
+      if (e.pointerType !== 'mouse') return
+      activateOnFirstMouse()
+      updatePos(e.clientX, e.clientY)
+      const tgt = e.target instanceof Element ? e.target : null
+      const isText = !!(tgt && tgt.closest(TEXT_SEL))
+      const isSlider = !isText && !!(tgt && tgt.closest(".slider-box, input[type='range']"))
+      const isPtr = !isText && !!(tgt && tgt.closest(INTERACTIVE_SEL))
+      const isOnLime = !isText && !!(tgt && tgt.closest(ON_LIME_SEL))
+
+      cursorEl.classList.toggle('is-text', isText)
+      cursorEl.classList.toggle('is-slider', isSlider)
+      cursorEl.classList.toggle('is-pointer', isPtr)
+      cursorEl.classList.toggle('is-on-lime', isOnLime)
+      cursorEl.classList.toggle('is-grabbing', draggingCanvas || grabbingSlider || isSlider)
+      syncWinState()
+
       const now = performance.now()
-
-      const nextAction = detectAction(e.target)
-      if (nextAction !== action || firstShow) {
-        action = nextAction
-        syncStateClasses()
-      }
-
       if (!isReduced() && now < winUntil && now - lastTrailTime > 55) {
         lastTrailTime = now
         spawnParticle({
@@ -399,77 +552,59 @@ export function initCustomCursor() {
           scale1: 0.1,
         })
       }
-
-      renderAnchor()
     },
     { passive: true },
   )
+
+  window.addEventListener('touchstart', disableCustomCursor, { passive: true })
+  window.addEventListener('error', disableCustomCursor)
 
   window.addEventListener(
     'pointerdown',
     (e) => {
-      if (e.pointerType === 'touch') {
-        disableDesktopFx()
-        return
-      }
-      enableDesktopFx()
-      x = e.clientX
-      y = e.clientY
-      visible = true
-      pressed = true
-      if (e.target instanceof Element && e.target.id === 'view') draggingCanvas = true
-      action = detectAction(e.target)
-      if (!document.querySelector('select:open')) promoteTopLayer()
-      syncStateClasses()
-      renderAnchor()
-      spawnClickBurst(x, y, performance.now() < winUntil || action === 'drive')
+      if (e.pointerType !== 'mouse') return
+      activateOnFirstMouse()
+      if (!cursorEnabled) return
+      updatePos(e.clientX, e.clientY)
+      const tgt = e.target instanceof Element ? e.target : null
+      if (tgt && tgt.id === 'view') draggingCanvas = true
+      if (tgt && tgt.closest(".slider-box, input[type='range']")) grabbingSlider = true
+      cursorEl.classList.add('is-clicking')
+      cursorEl.classList.toggle('is-grabbing', draggingCanvas || grabbingSlider)
+      cursorEl.classList.toggle('is-dragging', draggingCanvas)
+      syncWinState()
+      spawnClickRipple(e.clientX, e.clientY, performance.now() < winUntil || !!(tgt && tgt.closest(ON_LIME_SEL)))
     },
     { passive: true },
   )
 
-  window.addEventListener(
-    'pointerup',
-    () => {
-      if (!pressed && !draggingCanvas) return
-      pressed = false
-      draggingCanvas = false
-      syncStateClasses()
-    },
-    { passive: true },
-  )
-
-  document.addEventListener('change', () => {
-    if (active) {
-      promoteTopLayer()
-      syncStateClasses()
-    }
-  })
-
-  window.addEventListener('pointercancel', () => {
-    pressed = false
+  const clearPress = () => {
+    cursorEl.classList.remove('is-clicking', 'is-dragging')
     draggingCanvas = false
-    syncStateClasses()
-  })
-
-  document.addEventListener('pointerleave', () => {
+    grabbingSlider = false
+    cursorEl.classList.toggle('is-grabbing', cursorEl.classList.contains('is-slider'))
+    syncWinState()
+  }
+  window.addEventListener('pointerup', clearPress, { passive: true })
+  window.addEventListener('pointercancel', clearPress, { passive: true })
+  document.addEventListener('mouseleave', () => {
     visible = false
-    pressed = false
-    draggingCanvas = false
-    syncStateClasses()
+    cursorEl.classList.remove('visible')
   })
-
   window.addEventListener('blur', () => {
     visible = false
-    pressed = false
-    draggingCanvas = false
-    syncStateClasses()
+    cursorEl.classList.remove('visible')
+    clearPress()
+    closeAllSelects(false)
   })
 
+  // Keep cursor strictly above <dialog> modals and #loading whenever they open/show
   if (supportsPopover && typeof MutationObserver !== 'undefined') {
     const mo = new MutationObserver(() => {
-      if (active) {
-        promoteTopLayer()
-        syncStateClasses()
+      if (!document.querySelector('dialog[open]')) closeAllSelects(false)
+      if (cursorEnabled) {
+        promoteCursorToTopLayer()
+        syncWinState()
       }
     })
     document.querySelectorAll('dialog').forEach((dlg) => {
@@ -482,20 +617,23 @@ export function initCustomCursor() {
   }
 
   const api = {
-    setLoading,
-    celebrate,
-    setDriving,
-    promoteTopLayer,
-    triggerClickFx(cx, cy, accent = false) {
-      spawnClickBurst(cx ?? x, cy ?? y, accent)
+    setLoading(isLoading) {
+      if (isLoading) closeAllSelects(false)
+      if (isLoading && cursorEnabled) promoteCursorToTopLayer()
+      syncWinState()
     },
+    celebrate,
+    setDriving() {},
+    promoteTopLayer: promoteCursorToTopLayer,
+    syncSelects,
+    closeSelects: closeAllSelects,
     getState() {
       return {
-        active,
+        active: cursorEnabled,
         visible,
-        state: root.dataset.state,
-        action: root.dataset.action,
+        state: cursorEl.dataset.state,
         celebrating: performance.now() < winUntil,
+        openSelect: openSelectCtrl ? openSelectCtrl.selectEl.id : null,
         particles: particles.length,
       }
     },
