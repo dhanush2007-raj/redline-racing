@@ -1,21 +1,14 @@
 // Unified Redline Motorsport Custom Cursor Engine
-// - Rounded stealth dart silhouette matching custom brand reference
-// - Interactive action states (drive, button, slider, select, drag-orbit)
-// - Live synced loading state (spinning 3-arc loader + % pill on cursor)
-// - Win celebration particle burst & golden-lime cursor aura launched directly from cursor
-// - Top-layer safe (popover="manual") so it stays crisp above native <dialog> modals
-// - Zero layout thrashing (compositor translate3d/scale/rotate/opacity only) & reduced-motion aware
+// - Compact 20px rounded stealth dart silhouette matching custom brand reference
+// - Bottom live movement pill during camera orbit / slider drag (zero forward/backward arrows)
+// - Never duplicates screen progress or loading readouts on the cursor
+// - Win celebration aura, star, badge & confetti burst launched directly from cursor
+// - Top-layer safe (popover="manual") above <dialog>, #loading, #hud, and canvases
+// - Compositor-only transforms (translate3d/scale/rotate/opacity) & reduced-motion aware
 
 const DART_SVG =
   '<svg viewBox="0 0 28 28" aria-hidden="true">' +
   '<path class="rl-dart-body" d="M 4.4 2.4 L 22.2 12.1 Q 24.4 13.3 22.0 14.2 L 13.4 15.8 Q 11.4 16.2 10.2 17.9 L 6.9 22.8 Q 5.4 24.8 4.9 22.3 L 2.5 4.4 Q 2.2 1.8 4.4 2.4 Z"/>' +
-  '</svg>'
-
-const LOADER_SVG =
-  '<svg class="rl-cursor-spin" viewBox="0 0 44 44" aria-hidden="true">' +
-  '<circle class="rl-spin-track" cx="22" cy="22" r="17"/>' +
-  '<circle class="rl-spin-arc rl-spin-arc-1" cx="22" cy="22" r="17"/>' +
-  '<circle class="rl-spin-arc rl-spin-arc-2" cx="22" cy="22" r="17"/>' +
   '</svg>'
 
 const WIN_COLORS = ['#c0ff23', '#ffd84d', '#ffffff', '#d8ff6e', '#ffcf33']
@@ -40,6 +33,11 @@ function detectAction(target) {
   return 'default'
 }
 
+function isScreenLoadingVisible() {
+  const el = document.getElementById('loading')
+  return !!(el && !el.hidden)
+}
+
 export function initCustomCursor() {
   if (typeof window === 'undefined' || typeof document === 'undefined') {
     return {
@@ -47,7 +45,7 @@ export function initCustomCursor() {
       celebrate() {},
       setDriving() {},
       promoteTopLayer() {},
-      getState: () => ({ active: false, state: 'default', pct: 0 }),
+      getState: () => ({ active: false, state: 'default' }),
     }
   }
   if (window.__redlineCursorInstance) return window.__redlineCursorInstance
@@ -55,7 +53,7 @@ export function initCustomCursor() {
   const finePointer = window.matchMedia?.('(hover: hover) and (pointer: fine)')
   const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')
 
-  // Create top-layer cursor overlay container
+  // Top-layer cursor overlay container (renders above modals, loading screen, HUD & canvases)
   const root = document.createElement('div')
   root.id = 'redlineCursor'
   root.className = 'rl-cursor'
@@ -70,10 +68,7 @@ export function initCustomCursor() {
     '<div class="rl-cursor-ring">' +
     '<span class="rl-bracket rl-b-tl"></span>' +
     '<span class="rl-bracket rl-b-br"></span>' +
-    '<span class="rl-slider-arrows">‹ ›</span>' +
-    '<span class="rl-drive-chevrons">»</span>' +
-    '<span class="rl-select-caret">▾</span>' +
-    LOADER_SVG +
+    '<span class="rl-move-pill"><span class="rl-move-track"><span class="rl-move-dot"></span></span></span>' +
     '<span class="rl-win-star">★</span>' +
     '</div>' +
     '<div class="rl-cursor-badge"></div>' +
@@ -85,13 +80,12 @@ export function initCustomCursor() {
 
   const fxLayer = root.querySelector('.rl-cursor-fx')
   const ringEl = root.querySelector('.rl-cursor-ring')
+  const moveDotEl = root.querySelector('.rl-move-dot')
   const badgeEl = root.querySelector('.rl-cursor-badge')
   const arrowEl = root.querySelector('.rl-cursor-arrow')
 
   let active = false
   let visible = false
-  let loading = false
-  let loadPct = 0
   let driving = false
   let draggingCanvas = false
   let action = 'default'
@@ -102,8 +96,9 @@ export function initCustomCursor() {
   let lastFrame = 0
   let lastMoveTime = performance.now()
   let lastTrailTime = 0
+  let moveX = 0
+  let moveTarget = 0
 
-  // Pointer coordinates (default to center if celebration fires before pointer moves)
   let x = Math.round(window.innerWidth * 0.5)
   let y = Math.round(window.innerHeight * 0.5)
   let rx = x
@@ -118,7 +113,6 @@ export function initCustomCursor() {
 
   function promoteTopLayer() {
     if (!supportsPopover || !root.isConnected) return
-    // Avoid disturbing an actively open <select> dropdown picker
     if (document.querySelector('select:open')) return
     try {
       if (root.matches(':popover-open')) root.hidePopover()
@@ -128,22 +122,20 @@ export function initCustomCursor() {
 
   function syncStateClasses() {
     const now = performance.now()
-    const inWin = now < winUntil
+    const screenLoading = isScreenLoadingVisible()
+    const inWin = now < winUntil && !screenLoading
     const openPicker = !!document.querySelector('select:open')
-    const mode = loading ? 'loading' : inWin ? 'win' : draggingCanvas ? 'drag' : action
+    const mode = inWin ? 'win' : draggingCanvas ? 'drag' : action
     root.dataset.state = mode
     root.dataset.action = action
     root.classList.toggle('is-visible', visible && active)
     root.classList.toggle('is-pressed', pressed)
-    root.classList.toggle('is-loading', loading)
-    root.classList.toggle('is-win', inWin && !loading)
-    root.classList.toggle('is-dragging', draggingCanvas && !loading)
+    root.classList.toggle('is-win', inWin)
+    root.classList.toggle('is-dragging', draggingCanvas && !screenLoading)
     root.classList.toggle('in-picker', openPicker)
 
-    if (loading) {
-      badgeEl.textContent = Math.round(clamp(loadPct, 0, 100)) + '%'
-      badgeEl.classList.add('show')
-    } else if (inWin && winLabel) {
+    // Only display the cursor badge during winning moments (never progress/loading)
+    if (inWin && winLabel) {
       badgeEl.textContent = winLabel
       badgeEl.classList.add('show')
     } else {
@@ -211,27 +203,27 @@ export function initCustomCursor() {
       drag: 1,
       rot: 0,
       vrot: 0,
-      life: 0.34,
+      life: 0.3,
       color: accent ? '#ffd84d' : '#c0ff23',
-      size: accent ? 44 : 32,
+      size: accent ? 34 : 24,
       scale0: 0.35,
-      scale1: 1.45,
+      scale1: 1.4,
     })
-    const count = accent ? 8 : 5
+    const count = accent ? 7 : 4
     for (let i = 0; i < count; i++) {
       const a = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.45
-      const spd = (accent ? 130 : 95) + Math.random() * 90
+      const spd = (accent ? 115 : 82) + Math.random() * 75
       spawnParticle({
         kind: 'spark',
         x: cx,
         y: cy,
         vx: Math.cos(a) * spd,
-        vy: Math.sin(a) * spd - 24,
+        vy: Math.sin(a) * spd - 20,
         g: 220,
         drag: 0.91,
-        life: 0.32 + Math.random() * 0.16,
+        life: 0.28 + Math.random() * 0.14,
         color: SPARK_COLORS[i % SPARK_COLORS.length],
-        size: 5 + Math.random() * 3,
+        size: 4 + Math.random() * 2.5,
         scale0: 1,
         scale1: 0.1,
       })
@@ -261,7 +253,6 @@ export function initCustomCursor() {
     const by = visible ? y : Math.round(window.innerHeight * 0.38)
 
     if (!isReduced()) {
-      // Double skewed victory shockwave from cursor
       spawnParticle({
         kind: 'win-ring',
         x: bx,
@@ -274,9 +265,9 @@ export function initCustomCursor() {
         vrot: 0,
         life: 0.65,
         color: '#c0ff23',
-        size: 86,
+        size: 74,
         scale0: 0.25,
-        scale1: 1.8,
+        scale1: 1.75,
       })
       spawnParticle({
         kind: 'win-ring',
@@ -290,41 +281,39 @@ export function initCustomCursor() {
         vrot: 0,
         life: 0.82,
         color: '#ffd84d',
-        size: 112,
+        size: 96,
         scale0: 0.2,
-        scale1: 2.0,
+        scale1: 1.95,
       })
 
-      const count = tier === 'evaded' ? 16 : tier === 'podium' ? 24 : 32
+      const count = tier === 'evaded' ? 16 : tier === 'podium' ? 24 : 30
       for (let i = 0; i < count; i++) {
         const a = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.35
-        const spd = 110 + Math.random() * 240
+        const spd = 105 + Math.random() * 225
         const isStar = i % 5 === 0
         spawnParticle({
           kind: isStar ? 'star-shard' : 'confetti',
           x: bx,
           y: by,
           vx: Math.cos(a) * spd,
-          vy: Math.sin(a) * spd - 95 - Math.random() * 60,
+          vy: Math.sin(a) * spd - 90 - Math.random() * 55,
           g: 360 + Math.random() * 140,
           drag: 0.96,
-          life: 0.95 + Math.random() * 0.65,
+          life: 0.95 + Math.random() * 0.62,
           color: WIN_COLORS[i % WIN_COLORS.length],
-          size: isStar ? 10 : 7 + Math.random() * 5,
-          scale0: 1.1,
-          scale1: 0.35,
+          size: isStar ? 9 : 6.5 + Math.random() * 4.5,
+          scale0: 1.05,
+          scale1: 0.32,
         })
       }
     }
     ensureLoop()
   }
 
-  function setLoading(isLoading, pct = 0) {
-    loading = !!isLoading
-    loadPct = clamp(Number(pct) || 0, 0, 100)
-    if (loading && active) promoteTopLayer()
+  // Keep cursor cleanly promoted during screen loads without duplicating loading progress on cursor
+  function setLoading(isLoading) {
+    if (isLoading && active) promoteTopLayer()
     syncStateClasses()
-    if (loading) ensureLoop()
   }
 
   function setDriving(isDriving) {
@@ -337,7 +326,8 @@ export function initCustomCursor() {
     arrowEl.style.transform = 'translate3d(' + x.toFixed(1) + 'px,' + y.toFixed(1) + 'px,0)'
     ringEl.style.transform = 'translate3d(' + rx.toFixed(1) + 'px,' + ry.toFixed(1) + 'px,0)'
     badgeEl.style.transform =
-      'translate3d(' + (rx + 22).toFixed(1) + 'px,' + (ry + 18).toFixed(1) + 'px,0) skewX(-10deg)'
+      'translate3d(' + (rx + 18).toFixed(1) + 'px,' + (ry + 14).toFixed(1) + 'px,0) skewX(-10deg)'
+    moveDotEl.style.transform = 'translate3d(' + (moveX * 8).toFixed(2) + 'px,0,0)'
   }
 
   function tick(now) {
@@ -345,37 +335,39 @@ export function initCustomCursor() {
     const dt = lastFrame ? clamp((now - lastFrame) / 1000, 0.001, 0.05) : 1 / 60
     lastFrame = now
 
-    // Smoothly follow pointer tip while staying tightly bound (never detaches on fast flicks)
     const dist = Math.hypot(x - rx, y - ry)
-    if (isReduced() || dist > 96) {
+    if (isReduced() || dist > 84) {
       rx = x
       ry = y
     } else {
-      const follow = 1 - Math.exp(-dt * 34)
+      const follow = 1 - Math.exp(-dt * 36)
       rx += (x - rx) * follow
       ry += (y - ry) * follow
       const lag = Math.hypot(x - rx, y - ry)
-      if (lag > 14) {
-        const pull = 14 / lag
+      if (lag > 10) {
+        const pull = 10 / lag
         rx = x - (x - rx) * pull
         ry = y - (y - ry) * pull
       }
     }
+
+    // Smooth live motion bead inside the bottom pill, relaxing back to center on stop
+    moveX += (moveTarget - moveX) * (1 - Math.exp(-dt * 18))
+    moveTarget *= Math.exp(-dt * 12)
+    if (Math.abs(moveX) < 0.01 && Math.abs(moveTarget) < 0.01) moveX = moveTarget = 0
+
     renderCursorTransforms()
 
-    // Subtle unobtrusive fade only while actively driving with idle mouse
     const idleMs = now - lastMoveTime
-    const shouldIdle = driving && !loading && now >= winUntil && !draggingCanvas && idleMs > 2400
+    const shouldIdle = driving && now >= winUntil && !draggingCanvas && idleMs > 2400
     root.classList.toggle('is-idle', shouldIdle)
 
-    // Clear expired win state
     if (winUntil && now >= winUntil) {
       winUntil = 0
       winLabel = ''
       syncStateClasses()
     }
 
-    // Update GPU-composited burst & celebration particles
     for (let i = particles.length - 1; i >= 0; i--) {
       const p = particles[i]
       p.age += dt
@@ -395,17 +387,31 @@ export function initCustomCursor() {
       const op = t < 0.12 ? t / 0.12 : Math.max(0, 1 - Math.pow((t - 0.12) / 0.88, 1.5))
       if (p.kind === 'pulse' || p.kind === 'win-ring') {
         p.el.style.transform =
-          'translate3d(' + p.x.toFixed(1) + 'px,' + p.y.toFixed(1) + 'px,0) translate(-50%,-50%) skewX(-10deg) scale(' + sc.toFixed(3) + ')'
+          'translate3d(' +
+          p.x.toFixed(1) +
+          'px,' +
+          p.y.toFixed(1) +
+          'px,0) translate(-50%,-50%) skewX(-10deg) scale(' +
+          sc.toFixed(3) +
+          ')'
       } else {
         p.el.style.transform =
-          'translate3d(' + p.x.toFixed(1) + 'px,' + p.y.toFixed(1) + 'px,0) rotate(' + p.rot.toFixed(1) + 'deg) scale(' + sc.toFixed(3) + ')'
+          'translate3d(' +
+          p.x.toFixed(1) +
+          'px,' +
+          p.y.toFixed(1) +
+          'px,0) rotate(' +
+          p.rot.toFixed(1) +
+          'deg) scale(' +
+          sc.toFixed(3) +
+          ')'
       }
       p.el.style.opacity = op.toFixed(3)
     }
 
-    const movingRing = Math.hypot(x - rx, y - ry) > 0.35
-    const needIdleTimer = driving && !shouldIdle && !loading && now >= winUntil
-    if (movingRing || particles.length > 0 || now < winUntil || loading || needIdleTimer) {
+    const movingRing = Math.hypot(x - rx, y - ry) > 0.3 || Math.abs(moveX) > 0.01
+    const needIdleTimer = driving && !shouldIdle && now >= winUntil
+    if (movingRing || particles.length > 0 || now < winUntil || needIdleTimer) {
       ensureLoop()
     } else {
       lastFrame = 0
@@ -416,7 +422,6 @@ export function initCustomCursor() {
     if (!rafId) rafId = requestAnimationFrame(tick)
   }
 
-  // Event wiring
   window.addEventListener(
     'pointermove',
     (e) => {
@@ -430,9 +435,13 @@ export function initCustomCursor() {
         prevY = y
       x = e.clientX
       y = e.clientY
-      if (firstShow || Math.hypot(x - prevX, y - prevY) > 96) {
+      const dx = x - prevX
+      if (firstShow || Math.hypot(dx, y - prevY) > 84) {
         rx = x
         ry = y
+      }
+      if (!firstShow && Math.abs(dx) > 0.5) {
+        moveTarget = clamp(dx / 14, -1, 1)
       }
       visible = true
       lastMoveTime = performance.now()
@@ -440,25 +449,26 @@ export function initCustomCursor() {
 
       const nextAction = detectAction(e.target)
       const openPicker = !!document.querySelector('select:open')
-      if (nextAction !== action || firstShow || openPicker !== root.classList.contains('in-picker')) {
+      const wasInPicker = root.classList.contains('in-picker')
+      if (wasInPicker && !openPicker) promoteTopLayer()
+      if (nextAction !== action || firstShow || openPicker !== wasInPicker) {
         action = nextAction
         syncStateClasses()
       }
 
-      // Emit light golden-lime victory sparkles while moving during celebration
       if (!isReduced() && lastMoveTime < winUntil && lastMoveTime - lastTrailTime > 55) {
         lastTrailTime = lastMoveTime
         spawnParticle({
           kind: 'spark',
-          x: x + 4,
-          y: y + 4,
-          vx: (Math.random() - 0.5) * 44,
-          vy: -25 - Math.random() * 35,
+          x: x + 3,
+          y: y + 3,
+          vx: (Math.random() - 0.5) * 40,
+          vy: -22 - Math.random() * 32,
           g: 160,
           drag: 0.94,
-          life: 0.48,
+          life: 0.44,
           color: WIN_COLORS[Math.floor(Math.random() * WIN_COLORS.length)],
-          size: 5 + Math.random() * 2,
+          size: 4.5 + Math.random() * 2,
           scale0: 0.9,
           scale1: 0.1,
         })
@@ -485,6 +495,7 @@ export function initCustomCursor() {
       lastMoveTime = performance.now()
       if (e.target instanceof Element && e.target.id === 'view') draggingCanvas = true
       action = detectAction(e.target)
+      if (!document.querySelector('select:open')) promoteTopLayer()
       syncStateClasses()
       renderCursorTransforms()
       spawnClickBurst(x, y, performance.now() < winUntil || action === 'drive')
@@ -530,17 +541,24 @@ export function initCustomCursor() {
     syncStateClasses()
   })
 
-  // Keep cursor promoted above native <dialog> modals whenever any dialog opens
+  // Keep cursor promoted to the very top of the browser's page Top Layer
+  // whenever any <dialog> opens or #loading visibility toggles
   if (supportsPopover && typeof MutationObserver !== 'undefined') {
     const mo = new MutationObserver(() => {
-      if (active) promoteTopLayer()
+      if (active) {
+        promoteTopLayer()
+        syncStateClasses()
+      }
     })
     document.querySelectorAll('dialog').forEach((dlg) => {
       mo.observe(dlg, { attributes: true, attributeFilter: ['open'] })
     })
+    const loadingEl = document.getElementById('loading')
+    if (loadingEl) {
+      mo.observe(loadingEl, { attributes: true, attributeFilter: ['hidden'] })
+    }
   }
 
-  // Initial subtle promotion if desktop pointer
   if (!finePointer || finePointer.matches) {
     renderCursorTransforms()
   }
@@ -559,8 +577,6 @@ export function initCustomCursor() {
         visible,
         state: root.dataset.state,
         action: root.dataset.action,
-        loading,
-        pct: Math.round(loadPct),
         celebrating: performance.now() < winUntil,
         particles: particles.length,
       }

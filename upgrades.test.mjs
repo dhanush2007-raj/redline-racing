@@ -1914,17 +1914,20 @@ test('custom motorsport cursor, actions, loader sync, win celebrations, and 3-sl
   assert(credits.includes("from './cursor.js'"))
   assert(js.includes("from './cursor.js'"))
 
-  // 2. Cursor engine capabilities: custom dart, actions, loading spinner + %, win celebration particles, top-layer popover
+  // 2. Compact 20px cursor: bottom live movement pill (zero forward/backward arrows), no duplicated screen loading/progress on cursor, win celebrations, top-layer popover
   assert(cursorJs.includes('export function initCustomCursor'))
   assert(cursorJs.includes("setAttribute('popover', 'manual')"))
   assert(cursorJs.includes('function detectAction'))
   assert(cursorJs.includes('function spawnClickBurst'))
   assert(cursorJs.includes('function celebrate'))
-  assert(cursorJs.includes('function setLoading'))
+  assert(cursorJs.includes('function isScreenLoadingVisible'))
+  assert(cursorJs.includes('rl-move-pill'))
+  assert(!cursorJs.includes('‹') && !cursorJs.includes('›') && !cursorJs.includes('»'), 'Cursor must NOT show forward/backward arrows')
+  assert(!cursorCss.includes('rl-cursor-spin'), 'Cursor must NOT duplicate on-screen loading spinner')
+  assert(cursorCss.includes('width: 20px;'))
   assert(cursorCss.includes('select::picker(select)'))
-  assert(cursorCss.includes('@media (prefers-reduced-motion: reduce)'))
+  assert(cursorCss.includes('.rl-move-pill'))
   assert(cursorCss.includes('.rl-cursor.is-win'))
-  assert(cursorCss.includes('.rl-cursor.is-loading'))
 
   // 3. Real loading progress callbacks wired through launch -> world -> garage -> audio -> cursor
   assert(js.includes('function setLoadProgress'))
