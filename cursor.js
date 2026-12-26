@@ -10,6 +10,9 @@
 const ARROW_PATH =
   'M4.4 2.8 L20.6 9.8 Q22.2 10.6 20.8 11.7 L14.2 14.4 Q13.4 14.8 13.0 15.6 L10.8 21.2 Q9.9 22.8 8.9 21.1 L2.7 4.4 Q2.1 2.4 4.4 2.8 Z'
 
+const RESIZE_X_PATH =
+  'M1.8 7 L7.2 2.2 L7.2 5.1 L14.8 5.1 L14.8 2.2 L20.2 7 L14.8 11.8 L14.8 8.9 L7.2 8.9 L7.2 11.8 Z'
+
 const INTERACTIVE_SEL =
   "button, a, summary, [role='button'], [role='option'], .card, .event, .bind, .chip, .round, .rl-select-trigger, .rl-select-option, .slider-box, input[type='range'], input[type='checkbox'], label, #map.interactive"
 
@@ -68,6 +71,11 @@ export function initCustomCursor() {
     ARROW_PATH +
     '" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"/>' +
     '</svg>' +
+    '<svg class="cursor-resize-x" viewBox="0 0 22 14" fill="none" aria-hidden="true">' +
+    '<path class="cursor-resize-shape" d="' +
+    RESIZE_X_PATH +
+    '" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>' +
+    '</svg>' +
     '<span class="cursor-ibeam"></span>' +
     '<span class="cursor-drag-pill" id="cursorDragPill">‹ ›</span>' +
     '<span class="cursor-win-star">★</span>' +
@@ -110,7 +118,18 @@ export function initCustomCursor() {
     draggingCanvas = false
     grabbingSlider = false
     document.documentElement.classList.remove('custom-cursor-ready')
-    cursorEl.classList.remove('visible', 'is-clicking', 'is-grabbing', 'is-dragging', 'is-pointer', 'is-on-lime', 'is-text', 'is-win')
+    cursorEl.classList.remove(
+      'visible',
+      'is-clicking',
+      'is-grabbing',
+      'is-dragging',
+      'is-slider',
+      'is-slider-drag',
+      'is-pointer',
+      'is-on-lime',
+      'is-text',
+      'is-win',
+    )
   }
 
   function activateOnFirstMouse() {
@@ -140,8 +159,8 @@ export function initCustomCursor() {
       winBadgeEl.classList.remove('show')
     }
     if (inWin) cursorEl.dataset.state = 'win'
-    else if (draggingCanvas || grabbingSlider) cursorEl.dataset.state = 'drag'
-    else if (cursorEl.classList.contains('is-slider')) cursorEl.dataset.state = 'slider'
+    else if (grabbingSlider || cursorEl.classList.contains('is-slider')) cursorEl.dataset.state = 'slider'
+    else if (draggingCanvas) cursorEl.dataset.state = 'drag'
     else if (cursorEl.classList.contains('is-pointer')) cursorEl.dataset.state = 'pointer'
     else cursorEl.dataset.state = 'default'
   }
@@ -528,10 +547,11 @@ export function initCustomCursor() {
       const isOnLime = !isText && !!(tgt && tgt.closest(ON_LIME_SEL))
 
       cursorEl.classList.toggle('is-text', isText)
-      cursorEl.classList.toggle('is-slider', isSlider)
-      cursorEl.classList.toggle('is-pointer', isPtr)
-      cursorEl.classList.toggle('is-on-lime', isOnLime)
-      cursorEl.classList.toggle('is-grabbing', draggingCanvas || grabbingSlider || isSlider)
+      cursorEl.classList.toggle('is-slider', isSlider || grabbingSlider)
+      cursorEl.classList.toggle('is-slider-drag', grabbingSlider)
+      cursorEl.classList.toggle('is-pointer', isPtr && !isSlider && !grabbingSlider)
+      cursorEl.classList.toggle('is-on-lime', isOnLime && !isSlider && !grabbingSlider)
+      cursorEl.classList.toggle('is-grabbing', draggingCanvas)
       syncWinState()
 
       const now = performance.now()
@@ -570,7 +590,9 @@ export function initCustomCursor() {
       if (tgt && tgt.id === 'view') draggingCanvas = true
       if (tgt && tgt.closest(".slider-box, input[type='range']")) grabbingSlider = true
       cursorEl.classList.add('is-clicking')
-      cursorEl.classList.toggle('is-grabbing', draggingCanvas || grabbingSlider)
+      cursorEl.classList.toggle('is-slider', grabbingSlider || cursorEl.classList.contains('is-slider'))
+      cursorEl.classList.toggle('is-slider-drag', grabbingSlider)
+      cursorEl.classList.toggle('is-grabbing', draggingCanvas)
       cursorEl.classList.toggle('is-dragging', draggingCanvas)
       syncWinState()
       spawnClickRipple(e.clientX, e.clientY, performance.now() < winUntil || !!(tgt && tgt.closest(ON_LIME_SEL)))
@@ -579,10 +601,11 @@ export function initCustomCursor() {
   )
 
   const clearPress = () => {
-    cursorEl.classList.remove('is-clicking', 'is-dragging')
+    cursorEl.classList.remove('is-clicking', 'is-dragging', 'is-grabbing', 'is-slider-drag')
     draggingCanvas = false
     grabbingSlider = false
-    cursorEl.classList.toggle('is-grabbing', cursorEl.classList.contains('is-slider'))
+    const under = document.elementFromPoint?.(x, y)
+    cursorEl.classList.toggle('is-slider', !!(under && under.closest(".slider-box, input[type='range']")))
     syncWinState()
   }
   window.addEventListener('pointerup', clearPress, { passive: true })

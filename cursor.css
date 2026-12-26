@@ -30,7 +30,11 @@
   html.custom-cursor-ready dialog,
   html.custom-cursor-ready dialog *,
   html.custom-cursor-ready .rl-select-menu,
-  html.custom-cursor-ready .rl-select-menu * {
+  html.custom-cursor-ready .rl-select-menu *,
+  html.custom-cursor-ready .slider-box input[type='range']::-webkit-slider-thumb,
+  html.custom-cursor-ready .slider-box input[type='range']::-webkit-slider-runnable-track,
+  html.custom-cursor-ready .slider-box input[type='range']::-moz-range-thumb,
+  html.custom-cursor-ready .slider-box input[type='range']::-moz-range-track {
     cursor: none !important;
   }
 
@@ -122,6 +126,7 @@
   @media (prefers-reduced-motion: no-preference) {
     .custom-cursor.is-grabbing .cursor-aura,
     .custom-cursor.is-dragging .cursor-aura,
+    .custom-cursor.is-slider-drag .cursor-aura,
     .custom-cursor.is-win .cursor-aura {
       animation: cursorGrabPulse 1.1s ease-in-out infinite;
     }
@@ -147,7 +152,54 @@
     }
   }
 
-  /* Bottom compact skewed [ ‹ › ] pill during 3D camera orbit & slider movement */
+  /* Custom Horizontal ↔ Progress-Bar / Slider Movement Cursor (replaces OS ew-resize) */
+  .cursor-resize-x {
+    position: absolute;
+    top: -7px;
+    left: -11px;
+    width: 22px;
+    height: 14px;
+    display: block;
+    overflow: visible;
+    transform-origin: center;
+    opacity: 0;
+    transform: scale(0.55);
+    transition:
+      opacity 120ms ease,
+      transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+      filter 150ms ease;
+    filter: drop-shadow(0 0 1.5px rgba(7, 10, 13, 0.95)) drop-shadow(0 2px 5px rgba(0, 0, 0, 0.78));
+  }
+  .cursor-resize-shape {
+    fill: #070a0d;
+    stroke: #c0ff23;
+    transition: fill 140ms ease, stroke 140ms ease;
+  }
+  .custom-cursor.is-slider:not(.is-win) .cursor-arrow {
+    opacity: 0;
+    transform: scale(0.55);
+  }
+  .custom-cursor.is-slider:not(.is-win) .cursor-resize-x {
+    opacity: 1;
+    transform: scale(1);
+  }
+  .custom-cursor.is-slider-drag:not(.is-win) .cursor-resize-x {
+    transform: scale(1.16, 0.96);
+    filter: drop-shadow(0 0 2px rgba(7, 10, 13, 0.95)) drop-shadow(0 0 8px rgba(192, 255, 35, 0.55));
+  }
+  .custom-cursor.is-slider-drag:not(.is-win) .cursor-resize-shape {
+    fill: #c0ff23;
+    stroke: #070a0d;
+    stroke-width: 1.9;
+  }
+  .custom-cursor.is-slider-drag:not(.is-win) .cursor-aura {
+    opacity: 0.9;
+    top: -12px;
+    left: -12px;
+    transform: scale(1.08);
+  }
+
+  /* Bottom compact skewed [ ‹ › ] pill during 3D camera orbit */
   .cursor-drag-pill {
     position: absolute;
     top: 22px;
@@ -170,7 +222,8 @@
     opacity: 1;
     transform: translateX(-50%) skewX(-10deg) scale(1);
   }
-  .custom-cursor.is-win .cursor-drag-pill {
+  .custom-cursor.is-win .cursor-drag-pill,
+  .custom-cursor.is-slider .cursor-drag-pill {
     opacity: 0;
   }
 
