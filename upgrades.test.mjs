@@ -1944,7 +1944,15 @@ test('custom motorsport cursor, actions, loader sync, win celebrations, and 3-sl
   assert(cursorCss.includes('::-moz-range-thumb'))
   assert(cursorCss.includes('dialog::backdrop'))
   assert(cursorCss.includes(':popover-open::backdrop'))
-  assert(cursorCss.includes('any-hover: hover'))
+  assert(cursorCss.includes('cursor: none !important;'))
+  assert(
+    !/html[\s\S]{0,600}::-moz-/.test(cursorCss),
+    '::-moz- vendor pseudo-elements must stay in an isolated CSS block so Chromium never drops the universal cursor:none rule',
+  )
+  assert(!css.includes('cursor: pointer;'), 'style.css must never force native OS pointer cursor')
+  assert(!css.includes('cursor: ew-resize;'), 'style.css must never force native OS ew-resize cursor')
+  assert(html.includes('id="customCursor"') && html.includes('popover="manual"'))
+  assert(credits.includes('id="customCursor"') && credits.includes('popover="manual"'))
   assert(cursorCss.includes('.custom-cursor:popover-open'))
   assert(cursorCss.includes('.cursor-ripples:popover-open'))
   assert(cursorCss.includes('.rl-select-menu:popover-open'))

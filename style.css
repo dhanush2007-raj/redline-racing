@@ -51,7 +51,7 @@ select,
 input {
   font: inherit;
   color: inherit;
-  cursor: pointer;
+  cursor: none;
   accent-color: var(--lime);
   -webkit-tap-highlight-color: transparent;
 }
@@ -598,7 +598,7 @@ select option {
   letter-spacing: 0.05em;
   text-transform: uppercase;
   gap: 8px;
-  cursor: pointer;
+  cursor: none;
   transition: background 0.12s, color 0.12s;
 }
 select option:hover,
@@ -664,7 +664,7 @@ select option::checkmark {
   padding: 0;
   border: 0;
   background: transparent;
-  cursor: pointer;
+  cursor: none;
   position: relative;
   z-index: 2;
 }
@@ -694,7 +694,7 @@ select option::checkmark {
   border: 0;
   background: transparent;
   opacity: 0;
-  cursor: ew-resize;
+  cursor: none;
 }
 /* Firefox track, progress & invisible thumb hit-area (separate rules per standard) */
 .slider-box input[type='range']::-moz-range-track {
@@ -715,7 +715,7 @@ select option::checkmark {
   border: 0;
   background: transparent;
   opacity: 0;
-  cursor: ew-resize;
+  cursor: none;
 }
 
 /* Visible Drive-button-styled Value Box pinned directly AT the moving slider thumb */
@@ -1687,5 +1687,5 @@ p {
 }
 #map.interactive {
   pointer-events: auto;
-  cursor: pointer;
+  cursor: none;
 }

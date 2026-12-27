@@ -46,19 +46,26 @@ export function initCustomCursor() {
   if (window.__redlineCursorInstance) return window.__redlineCursorInstance
 
   const supportsPopover = typeof HTMLElement !== 'undefined' && typeof HTMLElement.prototype.showPopover === 'function'
-  const isFinePointer = () => !window.matchMedia || window.matchMedia('(any-hover: hover) and (any-pointer: fine)').matches
   const isReduced = () => !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
 
-  // 1. Create dual top-layer popover containers (#cursorRipples below #customCursor)
-  const ripplesEl = document.createElement('div')
-  ripplesEl.id = 'cursorRipples'
+  // 1. Reuse or create dual top-layer popover containers (#cursorRipples below #customCursor)
+  let ripplesEl = document.getElementById('cursorRipples')
+  if (!ripplesEl) {
+    ripplesEl = document.createElement('div')
+    ripplesEl.id = 'cursorRipples'
+    document.body.appendChild(ripplesEl)
+  }
   ripplesEl.className = 'cursor-ripples'
   ripplesEl.setAttribute('aria-hidden', 'true')
   ripplesEl.dataset.rlTopCursor = '1'
   if (supportsPopover) ripplesEl.setAttribute('popover', 'manual')
 
-  const cursorEl = document.createElement('div')
-  cursorEl.id = 'customCursor'
+  let cursorEl = document.getElementById('customCursor')
+  if (!cursorEl) {
+    cursorEl = document.createElement('div')
+    cursorEl.id = 'customCursor'
+    document.body.appendChild(cursorEl)
+  }
   cursorEl.className = 'custom-cursor'
   cursorEl.setAttribute('aria-hidden', 'true')
   cursorEl.dataset.state = 'default'
@@ -85,11 +92,14 @@ export function initCustomCursor() {
   document.body.append(ripplesEl, cursorEl)
 
   const winBadgeEl = cursorEl.querySelector('#cursorWinBadge')
+  const dragPillEl = cursorEl.querySelector('#cursorDragPill')
 
-  let cursorEnabled = false
+  let cursorEnabled = true
   let visible = false
   let draggingCanvas = false
   let grabbingSlider = false
+  let activeHtmlDrag = false
+  let drivingMode = false
   let winUntil = 0
   let winLabel = ''
   let x = Math.round(window.innerWidth * 0.5)
@@ -173,13 +183,11 @@ export function initCustomCursor() {
   }
   window.__redlineBumpTopLayer = bumpTopLayer
 
-  function disableCustomCursor() {
-    cursorEnabled = false
+  function hideCursorForTouch() {
     visible = false
     draggingCanvas = false
     grabbingSlider = false
-    promotedSeq = -1
-    document.documentElement.classList.remove('custom-cursor-ready')
+    activeHtmlDrag = false
     cursorEl.classList.remove(
       'visible',
       'is-clicking',
@@ -190,28 +198,17 @@ export function initCustomCursor() {
       'is-pointer',
       'is-on-lime',
       'is-text',
-      'is-win',
     )
-    if (supportsPopover) {
-      try {
-        if (cursorEl.matches(':popover-open')) cursorEl.hidePopover()
-      } catch {}
-      try {
-        if (ripplesEl.matches(':popover-open')) ripplesEl.hidePopover()
-      } catch {}
-    }
   }
 
-  function activateOnFirstMouse() {
-    if (cursorEnabled || !supportsPopover || !isFinePointer()) return
+  function activateTopLayerCursor() {
     cursorEnabled = true
+    document.documentElement.classList.add('custom-cursor-ready')
     promoteCursorToTopLayer(true)
-    if (cursorEl.matches(':popover-open')) {
-      document.documentElement.classList.add('custom-cursor-ready')
-    } else {
-      cursorEnabled = false
-    }
   }
+
+  // Activate immediately on load so native OS cursor never flashes and top layer is live from frame 0
+  activateTopLayerCursor()
 
   function updatePos(nx, ny) {
     x = Math.round(nx)
@@ -293,11 +290,8 @@ export function initCustomCursor() {
     winLabel = label
     winUntil = Math.max(winUntil, performance.now() + durationMs)
 
-    if (supportsPopover && isFinePointer()) {
-      activateOnFirstMouse()
-      promoteCursorToTopLayer()
-      if (!visible) updatePos(Math.round(window.innerWidth * 0.5), Math.round(window.innerHeight * 0.42))
-    }
+    activateTopLayerCursor()
+    if (!visible) updatePos(Math.round(window.innerWidth * 0.5), Math.round(window.innerHeight * 0.42))
     syncWinState()
 
     const bx = visible ? x : Math.round(window.innerWidth * 0.5)
@@ -614,29 +608,33 @@ export function initCustomCursor() {
     dlg.addEventListener('scroll', () => closeAllSelects(false), { passive: true })
   })
 
-  // 3. Capture-phase pointer listeners so no inner handler/capture can block top-layer tracking
-  function handlePointerMove(e) {
-    if (e.pointerType === 'touch') {
-      disableCustomCursor()
-      return
-    }
-    if (e.pointerType && e.pointerType !== 'mouse') return
-    activateOnFirstMouse()
-    if (!cursorEnabled) return
-    updatePos(e.clientX, e.clientY)
-    const tgt = e.target instanceof Element ? e.target : document.elementFromPoint?.(x, y)
-    const isText = !!(tgt && tgt.closest(TEXT_SEL))
-    const isSlider = !isText && !!(tgt && tgt.closest(".slider-box, input[type='range']"))
-    const isPtr = !isText && !!(tgt && tgt.closest(INTERACTIVE_SEL))
-    const isOnLime = !isText && !!(tgt && tgt.closest(ON_LIME_SEL))
+  // 3. Capture-phase pointer + mouse listeners so no handler can block top-layer tracking
+  function syncTargetState(tgt) {
+    const el = tgt instanceof Element ? tgt : document.elementFromPoint?.(x, y)
+    const isText = !!(el && el.closest(TEXT_SEL))
+    const isSlider = !isText && !!(el && el.closest(".slider-box, input[type='range']"))
+    const isPtr = !isText && !!(el && el.closest(INTERACTIVE_SEL))
+    const isOnLime = !isText && !!(el && el.closest(ON_LIME_SEL))
 
     cursorEl.classList.toggle('is-text', isText)
     cursorEl.classList.toggle('is-slider', isSlider || grabbingSlider)
     cursorEl.classList.toggle('is-slider-drag', grabbingSlider)
     cursorEl.classList.toggle('is-pointer', isPtr && !isSlider && !grabbingSlider)
     cursorEl.classList.toggle('is-on-lime', isOnLime && !isSlider && !grabbingSlider)
-    cursorEl.classList.toggle('is-grabbing', draggingCanvas)
+    cursorEl.classList.toggle('is-grabbing', draggingCanvas || activeHtmlDrag)
+    cursorEl.classList.toggle('is-dragging', draggingCanvas || activeHtmlDrag)
+    if (dragPillEl) dragPillEl.textContent = draggingCanvas ? 'Orbit ‹ ›' : '‹ ›'
     syncWinState()
+  }
+
+  function handlePointerMove(e) {
+    if (e.pointerType === 'touch') {
+      hideCursorForTouch()
+      return
+    }
+    activateTopLayerCursor()
+    updatePos(e.clientX, e.clientY)
+    syncTargetState(e.target)
 
     const now = performance.now()
     if (!isReduced() && now < winUntil && now - lastTrailTime > 55) {
@@ -660,14 +658,13 @@ export function initCustomCursor() {
 
   window.addEventListener('pointermove', handlePointerMove, { capture: true, passive: true })
   window.addEventListener('pointerover', handlePointerMove, { capture: true, passive: true })
+  window.addEventListener('mousemove', handlePointerMove, { capture: true, passive: true })
   document.documentElement.addEventListener('pointerenter', handlePointerMove, { passive: true })
 
-  window.addEventListener('touchstart', disableCustomCursor, { capture: true, passive: true })
-  window.addEventListener('focus', () => {
-    if (cursorEnabled) promoteCursorToTopLayer(false)
-  })
+  window.addEventListener('touchstart', hideCursorForTouch, { capture: true, passive: true })
+  window.addEventListener('focus', () => promoteCursorToTopLayer(false))
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && cursorEnabled) promoteCursorToTopLayer(false)
+    if (!document.hidden) promoteCursorToTopLayer(false)
   })
   document.addEventListener('fullscreenchange', () => {
     bumpTopLayer()
@@ -675,7 +672,7 @@ export function initCustomCursor() {
   document.addEventListener(
     'toggle',
     (e) => {
-      if (e.newState === 'open' && e.target !== cursorEl && e.target !== ripplesEl) {
+      if (e.newState === 'open' && !e.target?.dataset?.rlTopCursor) {
         bumpTopLayer()
       }
     },
@@ -686,22 +683,16 @@ export function initCustomCursor() {
     'pointerdown',
     (e) => {
       if (e.pointerType === 'touch') {
-        disableCustomCursor()
+        hideCursorForTouch()
         return
       }
-      if (e.pointerType && e.pointerType !== 'mouse') return
-      activateOnFirstMouse()
-      if (!cursorEnabled) return
+      activateTopLayerCursor()
       updatePos(e.clientX, e.clientY)
       const tgt = e.target instanceof Element ? e.target : null
       if (tgt && tgt.id === 'view') draggingCanvas = true
       if (tgt && tgt.closest(".slider-box, input[type='range']")) grabbingSlider = true
       cursorEl.classList.add('is-clicking')
-      cursorEl.classList.toggle('is-slider', grabbingSlider || cursorEl.classList.contains('is-slider'))
-      cursorEl.classList.toggle('is-slider-drag', grabbingSlider)
-      cursorEl.classList.toggle('is-grabbing', draggingCanvas)
-      cursorEl.classList.toggle('is-dragging', draggingCanvas)
-      syncWinState()
+      syncTargetState(tgt)
       spawnClickRipple(e.clientX, e.clientY, performance.now() < winUntil || !!(tgt && tgt.closest(ON_LIME_SEL)))
     },
     { capture: true, passive: true },
@@ -711,12 +702,22 @@ export function initCustomCursor() {
     cursorEl.classList.remove('is-clicking', 'is-dragging', 'is-grabbing', 'is-slider-drag')
     draggingCanvas = false
     grabbingSlider = false
-    const under = document.elementFromPoint?.(x, y)
-    cursorEl.classList.toggle('is-slider', !!(under && under.closest(".slider-box, input[type='range']")))
-    syncWinState()
+    activeHtmlDrag = false
+    syncTargetState(document.elementFromPoint?.(x, y))
   }
   window.addEventListener('pointerup', clearPress, { capture: true, passive: true })
   window.addEventListener('pointercancel', clearPress, { capture: true, passive: true })
+  window.addEventListener(
+    'dragover',
+    (e) => {
+      activeHtmlDrag = true
+      updatePos(e.clientX, e.clientY)
+      cursorEl.classList.add('is-dragging', 'is-grabbing')
+    },
+    { capture: true, passive: true },
+  )
+  window.addEventListener('drop', clearPress, { capture: true, passive: true })
+  window.addEventListener('dragend', clearPress, { capture: true, passive: true })
   document.addEventListener('mouseleave', () => {
     visible = false
     cursorEl.classList.remove('visible')
@@ -739,10 +740,8 @@ export function initCustomCursor() {
           if (r.attributeName === 'hidden' && !r.target.hasAttribute('hidden')) opened = true
         }
       }
-      if (cursorEnabled) {
-        if (opened) promoteCursorToTopLayer(false)
-        syncWinState()
-      }
+      if (opened) promoteCursorToTopLayer(false)
+      syncWinState()
     })
     document.querySelectorAll('dialog').forEach((dlg) => {
       mo.observe(dlg, { attributes: true, attributeFilter: ['open'] })
@@ -756,11 +755,14 @@ export function initCustomCursor() {
   const api = {
     setLoading(isLoading) {
       if (isLoading) closeAllSelects(false)
-      if (isLoading && cursorEnabled) promoteCursorToTopLayer(false)
+      if (isLoading) promoteCursorToTopLayer(false)
       syncWinState()
     },
     celebrate,
-    setDriving() {},
+    setDriving(isDriving) {
+      drivingMode = !!isDriving
+      cursorEl.classList.toggle('is-driving', drivingMode)
+    },
     promoteTopLayer: () => promoteCursorToTopLayer(false),
     syncSelects,
     closeSelects: closeAllSelects,
@@ -768,6 +770,7 @@ export function initCustomCursor() {
       return {
         active: cursorEnabled,
         visible,
+        driving: drivingMode,
         topLayerOpen: supportsPopover ? cursorEl.matches(':popover-open') && ripplesEl.matches(':popover-open') : false,
         state: cursorEl.dataset.state,
         celebrating: performance.now() < winUntil,

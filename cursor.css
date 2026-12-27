@@ -1,16 +1,72 @@
 /* ==========================================================================
    REDLINE TOP-LAYER CUSTOM SMALL POINTER
+   - Unconditional custom cursor site-wide (zero native OS cursor anywhere)
    - Dual popover="manual" layers (#cursorRipples + #customCursor) strictly on top of
      every <dialog>, dialog::backdrop, open dropdown (.rl-select-menu), #loading,
      fullscreen container, HUD & 3D canvas in the browser Top Layer stack
-   - Compact 18px dart pointer (zero outer corner brackets)
-   - Hover morph, high contrast on lime surfaces, click recoil + expanding ripple,
-     text I-beam, slider resize arrows, pulsing drag aura + [ ‹ › ] pill, win bursts
+   - Compact 18px rounded dart pointer with hover morph, high-contrast lime state,
+     click recoil + expanding ripple, text I-beam, slider resize arrows, pulsing
+     grab aura + drag pill, and win celebration effects
    ========================================================================== */
+
+/* Standard universal native-cursor suppression (never mix vendor pseudo-elements here) */
+html,
+body,
+*,
+*::before,
+*::after,
+dialog,
+dialog *,
+dialog::backdrop,
+::backdrop,
+.rl-select-menu,
+.rl-select-menu *,
+select,
+input[type='range'] {
+  cursor: none !important;
+}
+
+/* Top-layer modal & popover rules (separate blocks so older engines never drop base rule) */
+:modal,
+:modal *,
+:modal::backdrop {
+  cursor: none !important;
+}
+:popover-open,
+:popover-open *,
+:popover-open::backdrop {
+  cursor: none !important;
+}
+
+/* Blink / WebKit vendor pseudo-elements (isolated rule block) */
+input[type='range']::-webkit-slider-thumb,
+input[type='range']::-webkit-slider-runnable-track,
+.slider-box input[type='range']::-webkit-slider-thumb,
+.slider-box input[type='range']::-webkit-slider-runnable-track {
+  cursor: none !important;
+}
+::-webkit-scrollbar,
+::-webkit-scrollbar-thumb,
+::-webkit-scrollbar-track {
+  cursor: none !important;
+}
+
+/* Firefox / Gecko vendor pseudo-elements (isolated rule block) */
+input[type='range']::-moz-range-thumb,
+input[type='range']::-moz-range-track,
+.slider-box input[type='range']::-moz-range-thumb,
+.slider-box input[type='range']::-moz-range-track {
+  cursor: none !important;
+}
+
+/* Customizable select picker (isolated rule block) */
+select::picker(select),
+select::picker(select) * {
+  cursor: none !important;
+}
 
 .custom-cursor,
 .cursor-ripples {
-  display: none;
   margin: 0;
   padding: 0;
   border: none;
@@ -23,339 +79,313 @@
   background: transparent;
 }
 
-@media (any-hover: hover) and (any-pointer: fine) {
-  html.custom-cursor-ready,
-  html.custom-cursor-ready *,
-  html.custom-cursor-ready *::before,
-  html.custom-cursor-ready *::after,
-  html.custom-cursor-ready ::backdrop,
-  html.custom-cursor-ready dialog,
-  html.custom-cursor-ready dialog::backdrop,
-  html.custom-cursor-ready dialog *,
-  html.custom-cursor-ready :modal,
-  html.custom-cursor-ready :modal::backdrop,
-  html.custom-cursor-ready :modal *,
-  html.custom-cursor-ready :popover-open,
-  html.custom-cursor-ready :popover-open::backdrop,
-  html.custom-cursor-ready :popover-open *,
-  html.custom-cursor-ready .rl-select-menu,
-  html.custom-cursor-ready .rl-select-menu *,
-  html.custom-cursor-ready select::picker(select),
-  html.custom-cursor-ready select::picker(select) *,
-  html.custom-cursor-ready .slider-box input[type='range']::-webkit-slider-thumb,
-  html.custom-cursor-ready .slider-box input[type='range']::-webkit-slider-runnable-track,
-  html.custom-cursor-ready .slider-box input[type='range']::-moz-range-thumb,
-  html.custom-cursor-ready .slider-box input[type='range']::-moz-range-track,
-  html.custom-cursor-ready ::-webkit-scrollbar,
-  html.custom-cursor-ready ::-webkit-scrollbar-thumb,
-  html.custom-cursor-ready ::-webkit-scrollbar-track {
-    cursor: none !important;
-  }
+.custom-cursor,
+.custom-cursor:popover-open {
+  display: block;
+  position: fixed;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  inset: 0 auto auto 0;
+  width: 1px;
+  height: 1px;
+  z-index: 2147483647;
+  pointer-events: none;
+  opacity: 0;
+  will-change: transform;
+  contain: layout style;
+}
+.custom-cursor.visible,
+.custom-cursor.visible:popover-open {
+  opacity: 1;
+}
 
-  .custom-cursor:popover-open {
-    display: block;
-    position: fixed;
-    margin: 0;
-    padding: 0;
-    border: 0;
-    inset: 0 auto auto 0;
-    width: 1px;
-    height: 1px;
-    z-index: 2147483647;
-    pointer-events: none;
-    opacity: 0;
-    will-change: transform;
-    contain: layout style;
-  }
-  .custom-cursor.visible:popover-open {
-    opacity: 1;
-  }
+/* Compact 18px rounded dart pointer */
+.cursor-arrow {
+  width: 18px;
+  height: 18px;
+  display: block;
+  transform-origin: 2px 2px;
+  transition:
+    transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 120ms ease,
+    filter 160ms ease;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.68));
+}
+.cursor-shape {
+  fill: #ffffff;
+  stroke: #0b0d14;
+  transition: fill 160ms ease, stroke 160ms ease;
+}
 
-  /* Compact 18px simple rounded dart pointer */
-  .cursor-arrow {
-    width: 18px;
-    height: 18px;
-    display: block;
-    transform-origin: 2px 2px;
-    transition:
-      transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
-      opacity 120ms ease,
-      filter 160ms ease;
-    filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.72));
-  }
-  .cursor-shape {
-    fill: #0e1016;
-    stroke: #c0ff23;
-    transition: fill 150ms ease, stroke 150ms ease;
-  }
+/* Interactive pointer hover state */
+.custom-cursor.is-pointer .cursor-arrow {
+  transform: scale(1.12);
+  filter: drop-shadow(0 2px 7px rgba(0, 0, 0, 0.75)) drop-shadow(0 0 7px rgba(192, 255, 35, 0.42));
+}
+.custom-cursor.is-pointer .cursor-shape {
+  fill: #c0ff23;
+  stroke: #070a0d;
+}
 
-  /* Interactive pointer hover state */
-  .custom-cursor.is-pointer .cursor-arrow {
-    transform: scale(1.12);
-    filter: drop-shadow(0 2px 7px rgba(0, 0, 0, 0.75)) drop-shadow(0 0 6px rgba(192, 255, 35, 0.38));
-  }
-  .custom-cursor.is-pointer .cursor-shape {
-    fill: #c0ff23;
-    stroke: #070a0d;
-  }
+/* High-contrast dark dart with white outline over bright acid-lime buttons & active options */
+.custom-cursor.is-on-lime .cursor-arrow {
+  transform: scale(1.12);
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.8));
+}
+.custom-cursor.is-on-lime .cursor-shape {
+  fill: #070a0d;
+  stroke: #ffffff;
+}
 
-  /* Crisp dark dart with white rim over bright acid-lime buttons & active options */
-  .custom-cursor.is-on-lime .cursor-arrow {
-    transform: scale(1.12);
-    filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.8));
-  }
-  .custom-cursor.is-on-lime .cursor-shape {
-    fill: #070a0d;
-    stroke: #ffffff;
-  }
+/* Click recoil */
+.custom-cursor.is-clicking .cursor-arrow {
+  transform: scale(0.82) rotate(-6deg);
+}
 
-  /* Click recoil */
-  .custom-cursor.is-clicking .cursor-arrow {
-    transform: scale(0.82) rotate(-6deg);
-  }
-
-  /* Soft pulsing aura during camera orbit / slider grab / win */
-  .cursor-aura {
-    position: absolute;
-    top: -6px;
-    left: -6px;
-    width: 24px;
-    height: 24px;
-    border-radius: 50%;
-    border: 1.5px solid #c0ff23;
-    background: rgba(192, 255, 35, 0.14);
-    opacity: 0;
-    transform: scale(0.5);
-    transition:
-      opacity 160ms ease,
-      transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
-      border-color 160ms ease,
-      background 160ms ease;
-  }
+/* Soft pulsing aura during 3D camera orbit, slider drag, HTML drag, or win */
+.cursor-aura {
+  position: absolute;
+  top: -7px;
+  left: -7px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1.5px solid #c0ff23;
+  background: rgba(192, 255, 35, 0.14);
+  opacity: 0;
+  transform: scale(0.5);
+  transition:
+    opacity 160ms ease,
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 160ms ease,
+    background 160ms ease;
+}
+.custom-cursor.is-grabbing .cursor-aura,
+.custom-cursor.is-dragging .cursor-aura {
+  opacity: 1;
+  transform: scale(1.15);
+}
+@media (prefers-reduced-motion: no-preference) {
   .custom-cursor.is-grabbing .cursor-aura,
-  .custom-cursor.is-dragging .cursor-aura {
-    opacity: 1;
-    transform: scale(1.12);
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    .custom-cursor.is-grabbing .cursor-aura,
-    .custom-cursor.is-dragging .cursor-aura,
-    .custom-cursor.is-slider-drag .cursor-aura,
-    .custom-cursor.is-win .cursor-aura {
-      animation: cursorGrabPulse 1.1s ease-in-out infinite;
-    }
-  }
-  .custom-cursor.is-grabbing .cursor-arrow,
-  .custom-cursor.is-dragging .cursor-arrow {
-    transform: scale(0.92) rotate(-10deg);
-  }
-  .custom-cursor.is-grabbing .cursor-shape,
-  .custom-cursor.is-dragging .cursor-shape {
-    fill: #c0ff23;
-    stroke: #070a0d;
-  }
-  @keyframes cursorGrabPulse {
-    0%,
-    100% {
-      transform: scale(1.04);
-      opacity: 0.9;
-    }
-    50% {
-      transform: scale(1.3);
-      opacity: 0.4;
-    }
-  }
-
-  /* Custom Horizontal ↔ Progress-Bar / Slider Movement Cursor (replaces OS ew-resize) */
-  .cursor-resize-x {
-    position: absolute;
-    top: -7px;
-    left: -11px;
-    width: 22px;
-    height: 14px;
-    display: block;
-    overflow: visible;
-    transform-origin: center;
-    opacity: 0;
-    transform: scale(0.55);
-    transition:
-      opacity 120ms ease,
-      transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
-      filter 150ms ease;
-    filter: drop-shadow(0 0 1.5px rgba(7, 10, 13, 0.95)) drop-shadow(0 2px 5px rgba(0, 0, 0, 0.78));
-  }
-  .cursor-resize-shape {
-    fill: #070a0d;
-    stroke: #c0ff23;
-    transition: fill 140ms ease, stroke 140ms ease;
-  }
-  .custom-cursor.is-slider:not(.is-win) .cursor-arrow {
-    opacity: 0;
-    transform: scale(0.55);
-  }
-  .custom-cursor.is-slider:not(.is-win) .cursor-resize-x {
-    opacity: 1;
-    transform: scale(1);
-  }
-  .custom-cursor.is-slider-drag:not(.is-win) .cursor-resize-x {
-    transform: scale(1.16, 0.96);
-    filter: drop-shadow(0 0 2px rgba(7, 10, 13, 0.95)) drop-shadow(0 0 8px rgba(192, 255, 35, 0.55));
-  }
-  .custom-cursor.is-slider-drag:not(.is-win) .cursor-resize-shape {
-    fill: #c0ff23;
-    stroke: #070a0d;
-    stroke-width: 1.9;
-  }
-  .custom-cursor.is-slider-drag:not(.is-win) .cursor-aura {
-    opacity: 0.9;
-    top: -12px;
-    left: -12px;
-    transform: scale(1.08);
-  }
-
-  /* Bottom compact skewed [ ‹ › ] pill during 3D camera orbit */
-  .cursor-drag-pill {
-    position: absolute;
-    top: 22px;
-    left: 9px;
-    padding: 2px 7px 2px 8px;
-    border-radius: 4px;
-    background: rgba(9, 13, 22, 0.94);
-    border: 1.2px solid #c0ff23;
-    color: #c0ff23;
-    font: 800 12px/1 Barlow, Arial, sans-serif;
-    letter-spacing: 3px;
-    white-space: nowrap;
-    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.7), 0 0 8px rgba(192, 255, 35, 0.25);
-    opacity: 0;
-    transform: translateX(-50%) skewX(-10deg) scale(0.8);
-    transition: opacity 150ms ease, transform 170ms cubic-bezier(0.22, 1, 0.36, 1);
-  }
-  .custom-cursor.is-dragging .cursor-drag-pill,
-  .custom-cursor.is-grabbing .cursor-drag-pill {
-    opacity: 1;
-    transform: translateX(-50%) skewX(-10deg) scale(1);
-  }
-  .custom-cursor.is-win .cursor-drag-pill,
-  .custom-cursor.is-slider .cursor-drag-pill {
-    opacity: 0;
-  }
-
-  /* Text input I-beam morph */
-  .cursor-ibeam {
-    position: absolute;
-    top: -7px;
-    left: -1px;
-    width: 2px;
-    height: 18px;
-    border-radius: 2px;
-    background: #c0ff23;
-    box-shadow: 0 0 0 1px rgba(7, 10, 13, 0.65);
-    opacity: 0;
-    transform: scaleY(0.5);
-    transition: opacity 110ms ease, transform 130ms ease;
-  }
-  .custom-cursor.is-text .cursor-arrow {
-    opacity: 0;
-    transform: scale(0.6);
-  }
-  .custom-cursor.is-text .cursor-ibeam {
-    opacity: 1;
-    transform: scaleY(1);
-  }
-
-  /* Win Celebration state (winning moments only — never loading/progress) */
-  .custom-cursor.is-win .cursor-shape {
-    fill: #ffd84d;
-    stroke: #070a0d;
-  }
-  .custom-cursor.is-win .cursor-arrow {
-    transform: scale(1.14);
-    filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.8)) drop-shadow(0 0 10px rgba(255, 216, 77, 0.8));
-  }
+  .custom-cursor.is-dragging .cursor-aura,
+  .custom-cursor.is-slider-drag .cursor-aura,
   .custom-cursor.is-win .cursor-aura {
-    opacity: 1;
-    border-color: #ffd84d;
-    background: rgba(255, 216, 77, 0.2);
+    animation: cursorGrabPulse 1.1s ease-in-out infinite;
   }
-  .cursor-win-star {
-    position: absolute;
-    top: -12px;
-    left: 14px;
-    font: 800 13px/1 Barlow, Arial, sans-serif;
-    color: #ffd84d;
-    text-shadow: 0 0 8px rgba(255, 216, 77, 0.9), 0 0 14px rgba(192, 255, 35, 0.5);
-    white-space: nowrap;
-    opacity: 0;
-    transform: scale(0.7);
-    transition: opacity 140ms ease, transform 160ms ease;
+}
+.custom-cursor.is-grabbing .cursor-arrow,
+.custom-cursor.is-dragging .cursor-arrow {
+  transform: scale(0.92) rotate(-10deg);
+}
+.custom-cursor.is-grabbing .cursor-shape,
+.custom-cursor.is-dragging .cursor-shape {
+  fill: #c0ff23;
+  stroke: #070a0d;
+}
+@keyframes cursorGrabPulse {
+  0%,
+  100% {
+    transform: scale(1.04);
+    opacity: 0.9;
   }
-  .custom-cursor.is-win .cursor-win-star {
-    opacity: 1;
-    transform: scale(1.08);
+  50% {
+    transform: scale(1.32);
+    opacity: 0.42;
   }
-  .cursor-win-badge {
-    position: absolute;
-    top: 15px;
-    left: 16px;
-    padding: 2.5px 7px;
-    border-radius: 4px;
-    background: linear-gradient(135deg, #c0ff23, #ffd84d);
-    border: 1.5px solid #fff6b8;
-    color: #070a0d;
-    font: 800 10.5px/1.1 Barlow, Arial, sans-serif;
-    font-variant-numeric: tabular-nums;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    white-space: nowrap;
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.65), 0 0 16px rgba(255, 216, 77, 0.55);
-    opacity: 0;
-    transform: skewX(-10deg) scale(0.85);
-    transition: opacity 150ms ease, transform 170ms cubic-bezier(0.22, 1, 0.36, 1);
-  }
-  .cursor-win-badge.show {
-    opacity: 1;
-    transform: skewX(-10deg) scale(1);
-  }
+}
 
-  /* Top-layer click ripple + win celebration burst container */
-  .cursor-ripples:popover-open {
-    display: block;
-    position: fixed;
-    margin: 0;
-    padding: 0;
-    border: 0;
-    inset: 0;
-    width: 100vw;
-    height: 100vh;
-    z-index: 2147483646;
-    pointer-events: none;
-    overflow: hidden;
+/* Custom Horizontal <-> Range Slider Cursor (replaces OS ew-resize) */
+.cursor-resize-x {
+  position: absolute;
+  top: -7px;
+  left: -11px;
+  width: 22px;
+  height: 14px;
+  display: block;
+  overflow: visible;
+  transform-origin: center;
+  opacity: 0;
+  transform: scale(0.55);
+  transition:
+    opacity 120ms ease,
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 150ms ease;
+  filter: drop-shadow(0 0 1.5px rgba(7, 10, 13, 0.95)) drop-shadow(0 2px 5px rgba(0, 0, 0, 0.78));
+}
+.cursor-resize-shape {
+  fill: #070a0d;
+  stroke: #c0ff23;
+  transition: fill 140ms ease, stroke 140ms ease;
+}
+.custom-cursor.is-slider:not(.is-win) .cursor-arrow {
+  opacity: 0;
+  transform: scale(0.55);
+}
+.custom-cursor.is-slider:not(.is-win) .cursor-resize-x {
+  opacity: 1;
+  transform: scale(1);
+}
+.custom-cursor.is-slider-drag:not(.is-win) .cursor-resize-x {
+  transform: scale(1.16, 0.96);
+  filter: drop-shadow(0 0 2px rgba(7, 10, 13, 0.95)) drop-shadow(0 0 8px rgba(192, 255, 35, 0.55));
+}
+.custom-cursor.is-slider-drag:not(.is-win) .cursor-resize-shape {
+  fill: #c0ff23;
+  stroke: #070a0d;
+  stroke-width: 1.9;
+}
+.custom-cursor.is-slider-drag:not(.is-win) .cursor-aura {
+  opacity: 0.9;
+  top: -12px;
+  left: -12px;
+  transform: scale(1.08);
+}
+
+/* Compact pill badge during 3D camera orbit or drag */
+.cursor-drag-pill {
+  position: absolute;
+  top: 14px;
+  left: 16px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #c0ff23;
+  border: 1.2px solid #070a0d;
+  color: #070a0d;
+  font: 800 10.5px/1.15 Barlow, Arial, sans-serif;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  box-shadow: 0 6px 16px rgba(192, 255, 35, 0.36), 0 2px 8px rgba(0, 0, 0, 0.65);
+  opacity: 0;
+  transform: translate3d(-4px, -4px, 0) scale(0.85);
+  transition: opacity 150ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.custom-cursor.is-dragging .cursor-drag-pill,
+.custom-cursor.is-grabbing .cursor-drag-pill {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+}
+.custom-cursor.is-win .cursor-drag-pill,
+.custom-cursor.is-slider .cursor-drag-pill {
+  opacity: 0;
+}
+
+/* Text input I-beam morph */
+.cursor-ibeam {
+  position: absolute;
+  top: -7px;
+  left: -1px;
+  width: 2px;
+  height: 18px;
+  border-radius: 2px;
+  background: #c0ff23;
+  box-shadow: 0 0 0 1px rgba(7, 10, 13, 0.65);
+  opacity: 0;
+  transform: scaleY(0.5);
+  transition: opacity 110ms ease, transform 130ms ease;
+}
+.custom-cursor.is-text .cursor-arrow {
+  opacity: 0;
+  transform: scale(0.6);
+}
+.custom-cursor.is-text .cursor-ibeam {
+  opacity: 1;
+  transform: scaleY(1);
+}
+
+/* Win Celebration state (victory / podium / police escape only) */
+.custom-cursor.is-win .cursor-shape {
+  fill: #ffd84d;
+  stroke: #070a0d;
+}
+.custom-cursor.is-win .cursor-arrow {
+  transform: scale(1.14);
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.8)) drop-shadow(0 0 10px rgba(255, 216, 77, 0.8));
+}
+.custom-cursor.is-win .cursor-aura {
+  opacity: 1;
+  border-color: #ffd84d;
+  background: rgba(255, 216, 77, 0.2);
+}
+.cursor-win-star {
+  position: absolute;
+  top: -12px;
+  left: 14px;
+  font: 800 13px/1 Barlow, Arial, sans-serif;
+  color: #ffd84d;
+  text-shadow: 0 0 8px rgba(255, 216, 77, 0.9), 0 0 14px rgba(192, 255, 35, 0.5);
+  white-space: nowrap;
+  opacity: 0;
+  transform: scale(0.7);
+  transition: opacity 140ms ease, transform 160ms ease;
+}
+.custom-cursor.is-win .cursor-win-star {
+  opacity: 1;
+  transform: scale(1.08);
+}
+.cursor-win-badge {
+  position: absolute;
+  top: 15px;
+  left: 16px;
+  padding: 2.5px 7px;
+  border-radius: 4px;
+  background: linear-gradient(135deg, #c0ff23, #ffd84d);
+  border: 1.5px solid #fff6b8;
+  color: #070a0d;
+  font: 800 10.5px/1.1 Barlow, Arial, sans-serif;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.65), 0 0 16px rgba(255, 216, 77, 0.55);
+  opacity: 0;
+  transform: skewX(-10deg) scale(0.85);
+  transition: opacity 150ms ease, transform 170ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.cursor-win-badge.show {
+  opacity: 1;
+  transform: skewX(-10deg) scale(1);
+}
+
+/* Top-layer click ripple + win celebration burst container */
+.cursor-ripples,
+.cursor-ripples:popover-open {
+  display: block;
+  position: fixed;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: 2147483646;
+  pointer-events: none;
+  overflow: hidden;
+}
+.cursor-ripple {
+  position: fixed;
+  width: 10px;
+  height: 10px;
+  margin-left: -5px;
+  margin-top: -5px;
+  border-radius: 50%;
+  border: 1.5px solid #c0ff23;
+  background: rgba(192, 255, 35, 0.16);
+  animation: cursorRippleOut 360ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.cursor-ripple.is-accent {
+  border-color: #ffd84d;
+  background: rgba(255, 216, 77, 0.2);
+}
+@keyframes cursorRippleOut {
+  0% {
+    transform: scale(0.6);
+    opacity: 0.95;
   }
-  .cursor-ripple {
-    position: fixed;
-    width: 10px;
-    height: 10px;
-    margin-left: -5px;
-    margin-top: -5px;
-    border-radius: 50%;
-    border: 1.5px solid #c0ff23;
-    background: rgba(192, 255, 35, 0.16);
-    animation: cursorRippleOut 360ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-  }
-  .cursor-ripple.is-accent {
-    border-color: #ffd84d;
-    background: rgba(255, 216, 77, 0.2);
-  }
-  @keyframes cursorRippleOut {
-    0% {
-      transform: scale(0.6);
-      opacity: 0.95;
-    }
-    100% {
-      transform: scale(3.4);
-      opacity: 0;
-    }
+  100% {
+    transform: scale(3.4);
+    opacity: 0;
   }
 }
 
@@ -398,7 +428,7 @@
 
 /* ==========================================================================
    ENHANCED TOP-LAYER CARBON & ACID-LIME BOX DROPDOWNS
-   (Allows #customCursor popover="manual" to stay strictly ABOVE open dropdowns!)
+   (Allows #customCursor popover="manual" to stay strictly ABOVE open dropdowns)
    ========================================================================== */
 .rl-select {
   position: relative;
