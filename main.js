@@ -715,7 +715,7 @@ function hud() {
           ' left</span>'
         : '')
     : '<b>' +
-      (sim.mile ? sim.city.region.name(sim.mile.s) : track.name) +
+      (sim.city.districtName?.(p.x, p.z) || (sim.mile ? sim.city.region.name(sim.mile.s) : track.name)) +
       '</b><br>' +
       sim.climate.label +
       ' · ' +
@@ -810,10 +810,68 @@ function hud() {
         for (let i = 1; i < line.length; i += 3) path.lineTo(line[i].x, line[i].z)
       }
     sim.mapPath = path
+    if (!race && sim.city.mapFeatures) {
+      const mf = sim.city.mapFeatures
+      const buildPoly = (lists) => {
+        const p2 = new Path2D()
+        for (const pts of lists) {
+          if (!pts.length) continue
+          p2.moveTo(pts[0].x, pts[0].z)
+          for (let i = 1; i < pts.length; i++) p2.lineTo(pts[i].x, pts[i].z)
+          p2.closePath()
+        }
+        return p2
+      }
+      const buildLine = (lists) => {
+        const p2 = new Path2D()
+        for (const pts of lists) {
+          if (pts.length < 2) continue
+          p2.moveTo(pts[0].x, pts[0].z)
+          for (let i = 1; i < pts.length; i++) p2.lineTo(pts[i].x, pts[i].z)
+        }
+        return p2
+      }
+      sim.mapLayers = {
+        water: buildPoly(mf.water),
+        parks: buildPoly(mf.parks),
+        flyovers: buildLine(mf.flyovers),
+        tunnels: buildLine(mf.tunnels),
+        rail: buildLine(mf.rail),
+      }
+    }
+  }
+  if (sim.mapLayers) {
+    m.fillStyle = '#142033'
+    m.fill(sim.mapLayers.water)
+    m.strokeStyle = '#223654'
+    m.lineWidth = 4
+    m.stroke(sim.mapLayers.water)
+    m.fillStyle = '#182d24'
+    m.fill(sim.mapLayers.parks)
+    m.strokeStyle = '#274738'
+    m.lineWidth = 3
+    m.stroke(sim.mapLayers.parks)
   }
   m.lineWidth = 19
   m.strokeStyle = '#b1c0d8aa'
   m.stroke(sim.mapPath)
+  if (sim.mapLayers) {
+    m.lineWidth = 5
+    m.strokeStyle = '#a86452cc'
+    m.stroke(sim.mapLayers.rail)
+    m.save()
+    m.setLineDash([12, 10])
+    m.lineWidth = 6
+    m.strokeStyle = '#8e9db5cc'
+    m.stroke(sim.mapLayers.tunnels)
+    m.restore()
+    m.lineWidth = 14
+    m.strokeStyle = '#141922dd'
+    m.stroke(sim.mapLayers.flyovers)
+    m.lineWidth = 8.5
+    m.strokeStyle = '#e8a838ee'
+    m.stroke(sim.mapLayers.flyovers)
+  }
   if (sim.challenges) {
     const { run, gate } = sim.challenges
     if (run) {
@@ -979,7 +1037,36 @@ function overview(id, stop) {
     c.strokeStyle = '#091320'
     c.stroke()
   }
+  function poly(points, fill, stroke) {
+    if (!points.length) return
+    c.beginPath()
+    c.moveTo(points[0].x, points[0].z)
+    for (let i = 1; i < points.length; i++) c.lineTo(points[i].x, points[i].z)
+    c.closePath()
+    c.fillStyle = fill
+    c.fill()
+    if (stroke) {
+      c.strokeStyle = stroke
+      c.lineWidth = 2 / scale
+      c.stroke()
+    }
+  }
+  if (city.mapFeatures) {
+    city.mapFeatures.water.forEach((pts) => poly(pts, '#142033', '#223654'))
+    city.mapFeatures.parks.forEach((pts) => poly(pts, '#182d24', '#274738'))
+  }
   city.lines.forEach((points) => line(points, '#4b596e', 7))
+  if (city.mapFeatures) {
+    city.mapFeatures.rail.forEach((pts) => line(pts, '#a86452', 3))
+    c.save()
+    c.setLineDash([7 / scale, 6 / scale])
+    city.mapFeatures.tunnels.forEach((pts) => line(pts, '#8e9db5', 3.5))
+    c.restore()
+    city.mapFeatures.flyovers.forEach((pts) => {
+      line(pts, '#141922', 8)
+      line(pts, '#e8a838', 5)
+    })
+  }
   line(road.path, '#c0ff23', 9)
   if (id === 'sprint') challenges.gates.forEach((g) => dot(g, '#c0ff23', 7))
   if (id === 'trap') dot(challenges.trap, '#ffb44b', 12)

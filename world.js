@@ -393,7 +393,7 @@ function leaves(sim, scene, rnd) {
         q.x = p.x + rnd() * 98 - 49
         q.z = p.z + rnd() * 98 - 49
         q.y = i % 3 ? 0 : rnd() * 8
-        if (i % 3 === 0 && !sim.race && !sim.mile) {
+        if (i % 3 === 0 && !sim.race && !sim.roadBase) {
           if (i % 2) q.x = Math.round(q.x / sim.stepX) * sim.stepX + (i % 4 === 1 ? 1 : -1) * 9
           else q.z = Math.round(q.z / sim.stepZ) * sim.stepZ + (i % 4 === 2 ? 1 : -1) * 9
         }
@@ -408,10 +408,11 @@ function leaves(sim, scene, rnd) {
         q.y = Math.max(0, q.y - dt * (0.8 + 0.4 * sin(i)))
         if (!q.y && i % 3 === 0) q.x = 9999
       }
+      const base = sim.roadBase
       const ground =
         elevation(q.x, q.z, sim.race) +
-        (sim.mile?.y || 0) +
-        (sim.mile ? sim.mile.grade * (dx * sin(sim.mile.yaw) - dz * cos(sim.mile.yaw)) : 0)
+        (base?.y || 0) +
+        (base ? base.grade * (dx * sin(base.yaw) - dz * cos(base.yaw)) : 0)
       obj.position.set(q.x, ground + q.y + 0.056, q.z)
       obj.scale.set(0.53, 0.16, 1)
       obj.rotation.set(q.y * 2, i + q.y, q.y * 4)
@@ -715,8 +716,7 @@ export class World {
         if (
           !sim.city.outside(x, z) &&
           !sim.city.bypass(x, z) &&
-          abs(u - Math.round(u / sim.stepX) * sim.stepX) > 12.6 &&
-          abs(v - Math.round(v / sim.stepZ) * sim.stepZ) > 12.6
+          sim.city.isBuildingAt(u, v, 12.6)
         ) {
           dist = d - 0.5
           break
@@ -789,7 +789,7 @@ export class World {
       abs(p.speed),
       sim.climate,
       sim.tunnel,
-      !!sim.mile,
+      !!sim.roadBase,
       rp,
     )
     if (inside && camera.aspect < 0.92) this.player.cabin.strip.draw(renderer, camera.aspect)

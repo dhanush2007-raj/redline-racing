@@ -34,6 +34,7 @@ import {
   POLICE_SEARCH_SECONDS,
 } from './police-ai.js'
 import { createPoliceFleet } from './police-visual.js'
+import { environment } from './scenery.js'
 import { contactShadows } from './contact.js'
 import { vehicle } from './vehicles.js'
 import { Lite } from './lite.js'
@@ -1975,4 +1976,240 @@ test('custom motorsport cursor, actions, loader sync, win celebrations, and 3-sl
   assert(!css.includes('@keyframes slashWave'), 'Old bouncing 3-slash animation must be replaced by colour-fill loading')
   assert(cursorJs.includes("fullscreenchange"))
   assert(cursorJs.includes("!cursorEl.matches(':popover-open')"))
+})
+
+test('Central Tokyo map overhaul: Imperial Palace void, sculpted warp, Bayshore flyover, submerged/core tunnels, police routing & real WebP assets', () => {
+  const sim = new Simulation(tracks[0]) // Tokyo Drift
+  const city = sim.city
+  const miami = new Simulation(tracks[1]).city
+
+  // 1. Exact core footprint & sculpted Central Tokyo road warp invariants
+  assert.equal(sim.stepX, 128)
+  assert.equal(sim.stepZ, 128)
+  assert.equal(sim.X, 384)
+  assert.equal(sim.Z, 384)
+  assert(city.length > 1350 && city.length < 1600, `Unexpected Tokyo East Bypass length: ${city.length}`)
+  assert(city.region.length > 10000)
+  assert.equal(city.f(-128), 0)
+  assert.equal(city.f(128), 0)
+  assert.equal(city.g(-384), 0)
+  assert.equal(city.g(-2.5), 0)
+  assert.equal(city.g(384), 0)
+  for (let z = -40; z <= 52; z += 2) assert.equal(city.f(z), 0, `f(${z}) must stay 0 on spawn straight`)
+  let maxDf = 0,
+    maxDg = 0
+  for (let d = -384; d <= 384; d += 1) {
+    maxDf = Math.max(maxDf, Math.abs((city.f(d + 0.01) - city.f(d - 0.01)) / 0.02))
+    maxDg = Math.max(maxDg, Math.abs((city.g(d + 0.01) - city.g(d - 0.01)) / 0.02))
+  }
+  assert(maxDf <= 0.36 && maxDg <= 0.36, `Road warp slopes too steep: df=${maxDf.toFixed(3)}, dg=${maxDg.toFixed(3)}`)
+
+  // 2. Imperial Palace void (-1, -1): blocked node, split lines, 4-sided moat wall pushback, recover(), 0 traffic inside
+  assert.equal(city.isBlockedNode(-1, -1), true)
+  assert.equal(miami.isBlockedNode(-1, -1), false)
+  assert.equal(city.isPalace(-128, -128), true)
+  assert.equal(city.isPalace(0, -128), false)
+  assert.equal(city.isPalace(-256, -128), false)
+  assert.equal(city.isPalace(-128, 0), false)
+  assert.equal(city.isPalace(-128, -256), false)
+  assert.equal(miami.isPalace(-128, -128), false)
+  for (const line of city.lines) {
+    if (line === city.path || line === city.region.path) continue
+    for (const pt of line) {
+      const loc = city.local(pt.x, pt.z)
+      assert.equal(city.isPalace(loc.x, loc.z), false, `Street line penetrated Imperial Palace at (${loc.x.toFixed(1)}, ${loc.z.toFixed(1)})`)
+    }
+  }
+  // Pushback along all 4 Imperial Palace ramparts (East, West, South, North)
+  for (const [lx, lz, expX, expZ] of [
+    [-10.2, -128, 1, 0],
+    [-245.8, -128, -1, 0],
+    [-128, -10.2, 0, 1],
+    [-128, -245.8, 0, -1],
+  ]) {
+    const w = city.world(lx, lz)
+    const hits = []
+    city.wall(w.x, w.z, (nx, nz, d) => hits.push({ nx, nz, d }))
+    assert.equal(hits.length, 1, `Expected Palace rampart hit at local (${lx}, ${lz})`)
+    assert(hits[0].d > 0.5 && hits[0].d < 1.5)
+    assert(hits[0].nx * expX + hits[0].nz * expZ > 0.7, `Palace normal should push outward onto Uchibori-dori`)
+  }
+  const rec = city.recover({ ...city.world(-128, -120), yaw: 0 })
+  const recLoc = city.local(rec.x, rec.z)
+  assert.equal(city.isPalace(recLoc.x, recLoc.z), false, 'recover() from Palace interior must land on Uchibori-dori')
+
+  // Live city traffic must never spawn or drive inside the Imperial Palace
+  stepSim(sim, 10, {}, { trans: 'auto' })
+  for (const c of sim.cars) {
+    if (c.hidden || city.outside(c.x, c.z) || city.bypass(c.x, c.z)) continue
+    const loc = city.local(c.x, c.z)
+    assert.equal(city.isPalace(loc.x, loc.z), false, `Traffic car entered Imperial Palace at (${loc.x.toFixed(1)}, ${loc.z.toFixed(1)})`)
+  }
+
+  // 3. Decoupled elevation on East Bypass (sim.mile stays strictly null; flat [0..200]; +11.5 m flyover; -6.0 m bay tunnel)
+  for (let s = 0; s <= 200; s += 20) {
+    const q = city.at(s)
+    assert.equal(q.y, 0, `East Bypass s=${s} must stay flat at y=0`)
+    assert.equal(q.grade, 0, `East Bypass s=${s} must stay flat grade=0`)
+    const surf = city.surfaceAt(q.x, q.z)
+    assert.equal(surf.mile, null)
+    assert.equal(surf.base, null)
+    assert.equal(surf.tunnel, false)
+  }
+  const flyPt = city.at(480)
+  assert(flyPt.y > 11.4 && flyPt.y < 11.6, `Bayshore Flyover should reach +11.5 m, got ${flyPt.y}`)
+  Object.assign(sim.p, flyPt, { speed: 20, side: 0, turn: 0 })
+  sim.locate()
+  assert.equal(sim.mile, null, 'sim.mile must stay null on East Bypass flyover')
+  assert(sim.roadBase && Math.abs(sim.roadBase.y - flyPt.y) < 0.05)
+  assert.equal(sim.tunnel, false)
+  assert(Math.abs(sim.p.y - (flyPt.y + elevation(flyPt.x, flyPt.z, false))) < 1e-4)
+
+  const tunPt = city.at(1060)
+  assert(tunPt.y < -5.8 && tunPt.y > -6.1, `Tokyo Bay Tunnel should descend to -6.0 m, got ${tunPt.y}`)
+  Object.assign(sim.p, tunPt, { speed: 20, side: 0, turn: 0 })
+  sim.locate()
+  assert.equal(sim.mile, null, 'sim.mile must stay null inside Tokyo Bay Tunnel')
+  assert.equal(sim.tunnel, true, 'Tokyo Bay Submerged Tunnel must activate sim.tunnel')
+  assert(Math.abs(sim.p.y - (tunPt.y + elevation(tunPt.x, tunPt.z, false))) < 1e-4)
+
+  // Police cruiser & bypass traffic car grounding on Bayshore Flyover & Tunnel
+  const cop = sim.policeFleet[0]
+  Object.assign(cop, flyPt, { speed: 20, side: 0, turn: 0 })
+  sim.locatePolice(cop)
+  assert.equal(cop.mile, null)
+  assert(Math.abs(cop.y - (flyPt.y + elevation(flyPt.x, flyPt.z, false))) < 1e-4)
+  const bypCar = sim.cars.find((c) => c.bypass)
+  assert(bypCar)
+  bypCar.path = 480
+  bypCar.follow(bypCar, 0)
+  assert(bypCar.y > 10, `East Bypass traffic car should elevate on flyover, got y=${bypCar.y}`)
+
+  // 4. Core city mid-block underpasses (strictly clear of intersections, Imperial Palace, Shuto C1 & lamp/tree exclusions)
+  assert.equal(city.underpasses.length, 4)
+  for (const u of city.underpasses) {
+    assert(u.max - u.min >= 50)
+    assert(Math.abs(u.line) !== 2 * city.sx, `Underpass ${u.id} should stay clear of overhead Shuto C1 viaduct`)
+    const mid = 0.5 * (u.min + u.max)
+    const insideW = u.axis === 'z' ? city.world(u.line, mid) : city.world(mid, u.line)
+    const outW = u.axis === 'z' ? city.world(u.line, u.max + 36) : city.world(u.max + 36, u.line)
+    assert(city.coreUnderpass(insideW.x, insideW.z)?.id === u.id)
+    assert.equal(city.coreUnderpass(outW.x, outW.z), null)
+    // nearUnderpass must catch sidewalk lamps (+-10.35 m) and trees (+-12.0 m) cleanly
+    const lampLx = u.axis === 'z' ? u.line + 10.35 : mid
+    const lampLz = u.axis === 'z' ? mid : u.line + 10.35
+    assert.equal(city.nearUnderpass(lampLx, lampLz), true, `nearUnderpass must exclude sidewalk lamps along ${u.id}`)
+    Object.assign(sim.p, insideW)
+    sim.locate()
+    assert.equal(sim.tunnel, true, `Underpass ${u.id} must trigger sim.tunnel`)
+    Object.assign(cop, outW)
+    assert.equal(hasPoliceLineOfSight(sim, cop, insideW.x, insideW.z), false, `Underpass ${u.id} portal must occlude police LOS`)
+  }
+
+  // 5. Police Dijkstra, T-junction pursuit guard & live 5-star chase route cleanly around Imperial Palace (-1, -1)
+  const compatHop = nextCityIntersection(0, 0, 2, -2, 128, 128)
+  assert.equal(Math.abs(compatHop.ix) + Math.abs(compatHop.iz), 1)
+  const palaceHop = nextCityIntersection(-1, 0, -1, -2, 128, 128, city)
+  assert(!(palaceHop.ix === -1 && palaceHop.iz === -1), 'Police pathfinder must route around Imperial Palace node (-1, -1)')
+  assert(palaceHop.ix === 0 || palaceHop.ix === -2)
+
+  // T-junction guard: approaching (-1, 0) horizontally when player hugs the north curb (-9.05 m) must NOT fillet into (-1, -1)
+  const tjSim = new Simulation(tracks[0])
+  tjSim.cars = []
+  Object.assign(tjSim.p, tjSim.city.pose(-128, -9.05, -Math.PI / 2), { speed: 12, side: 0, turn: 0 })
+  tjSim.locate()
+  Object.assign(tjSim.policeFleet[0], tjSim.city.pose(-40, 0, -Math.PI / 2), { speed: 18, side: 0, turn: 0, chasing: true, roleIdx: 0 })
+  tjSim.locatePolice(tjSim.policeFleet[0])
+  const tjPlan = computePursuitPlan(tjSim, tjSim.policeFleet[0], 0)
+  assert(Math.abs(tjPlan.turnFar) < 0.35, `Police must not plan a 90° fillet into blocked Palace node (-1,-1), got turnFar=${tjPlan.turnFar}`)
+
+  const chaseSim = new Simulation(tracks[0])
+  chaseSim.cars = []
+  Object.assign(chaseSim.p, chaseSim.city.pose(-128, -256, Math.PI / 2), { speed: 15, side: 0, turn: 0 })
+  chaseSim.locate()
+  chaseSim.wanted.stars = 5
+  chaseSim.wanted.timer = 70
+  chaseSim.wanted.active = true
+  chaseSim.dispatchNearestPolice(5)
+  let severeWallHits = 0
+  for (let i = 0; i < 120 * 10; i++) {
+    chaseSim.tick(1 / 120, { gas: chaseSim.p.speed < 14 }, { trans: 'auto' })
+    for (const c of chaseSim.policeFleet) {
+      if ((c.wallClosing || 0) >= 8) severeWallHits++
+      if (!chaseSim.city.outside(c.x, c.z) && !chaseSim.city.bypass(c.x, c.z)) {
+        const cl = chaseSim.city.local(c.x, c.z)
+        assert.equal(chaseSim.city.isPalace(cl.x, cl.z), false, 'Chasing police unit entered Imperial Palace')
+      }
+    }
+  }
+  assert.equal(severeWallHits, 0, `5-star chase around Imperial Palace had ${severeWallHits} severe wall hits`)
+
+  // 6. Cartographic mapFeatures, districtName(), real WebP assets, credits & 3D scene build
+  assert(city.mapFeatures && city.mapFeatures.water.length >= 3 && city.mapFeatures.parks.length >= 2)
+  assert(city.mapFeatures.flyovers.length >= 2 && city.mapFeatures.tunnels.length >= 5)
+  assert.equal(miami.mapFeatures, null)
+  assert.equal(miami.districtName(0, 0), null)
+  assert(city.districtName(0, 0).includes('Imperial Palace'))
+  assert(city.districtName(flyPt.x, flyPt.z).includes('Bayshore Flyover'))
+  assert(city.districtName(tunPt.x, tunPt.z).includes('Tokyo Bay Tunnel'))
+
+  const tokyoAssets = [
+    'tokyo-stone.webp',
+    'tokyo-concrete.webp',
+    'tokyo-tile.webp',
+    'tokyo-brick.webp',
+    'tokyo-roof.webp',
+    'tokyo-facade.webp',
+    'tokyo-paver.webp',
+    'tokyo-ginkgo.webp',
+  ]
+  const creditsMd = fs.readFileSync(path.join(repoDir, 'CREDITS.md'), 'utf8')
+  const creditsHtml = fs.readFileSync(path.join(repoDir, 'credits.html'), 'utf8')
+  let tokyoBytes = 0
+  for (const name of tokyoAssets) {
+    const p = path.join(repoDir, 'assets', name)
+    assert(fs.existsSync(p), `Missing bundled Central Tokyo asset: assets/${name}`)
+    tokyoBytes += fs.statSync(p).size
+    assert(creditsMd.includes(name), `CREDITS.md missing attribution for ${name}`)
+    assert(creditsHtml.includes(name), `credits.html missing attribution for ${name}`)
+  }
+  assert(tokyoBytes < 600 * 1024, `New Tokyo WebP assets should stay compact (<600 KB), got ${tokyoBytes}`)
+
+  // Smoke-test 3D scene build for Central Tokyo with zero NaN vertices/matrices and zero missing texture files
+  const prevDoc = globalThis.document
+  const loadedPaths = new Set()
+  const makeCtx = () => ({
+    fillStyle: '', strokeStyle: '', lineWidth: 1, font: '', textAlign: '', textBaseline: '',
+    fillRect() {}, strokeRect() {}, clearRect() {}, beginPath() {}, closePath() {}, moveTo() {}, lineTo() {}, arc() {}, fill() {}, stroke() {}, fillText() {},
+    save() {}, restore() {}, translate() {}, rotate() {}, scale() {},
+    createLinearGradient() { return { addColorStop() {} } },
+    createRadialGradient() { return { addColorStop() {} } },
+  })
+  globalThis.document = {
+    createElementNS: (_ns, tag) =>
+      tag === 'img'
+        ? { addEventListener() {}, removeEventListener() {}, set src(v) { loadedPaths.add(v) } }
+        : { width: 256, height: 256, style: {}, getContext: () => makeCtx() },
+    createElement: () => ({ width: 256, height: 256, style: {}, getContext: () => makeCtx() }),
+  }
+  try {
+    const scene = new T.Scene()
+    const update = environment(scene, new Simulation(tracks[0]), new T.Texture())
+    const cam = new T.PerspectiveCamera(60, 1.6, 0.1, 1200)
+    update(0.1, cam)
+    for (const rel of loadedPaths) assert(fs.existsSync(path.join(repoDir, rel)), `Missing 3D texture: ${rel}`)
+    let bad = 0
+    scene.traverse((o) => {
+      if (o.isInstancedMesh) {
+        const arr = o.instanceMatrix.array
+        for (let i = 0; i < o.count * 16; i++) if (!Number.isFinite(arr[i])) bad++
+      } else if (o.isMesh && o.geometry?.attributes?.position) {
+        const arr = o.geometry.attributes.position.array
+        for (let i = 0; i < arr.length; i++) if (!Number.isFinite(arr[i])) bad++
+      }
+    })
+    assert.equal(bad, 0, `Central Tokyo 3D scene produced ${bad} non-finite vertices/matrices`)
+  } finally {
+    globalThis.document = prevDoc
+  }
 })

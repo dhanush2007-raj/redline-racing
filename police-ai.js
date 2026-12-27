@@ -80,11 +80,13 @@ function nodeId(ix, iz) {
 
 // Exact Dijkstra over 49 grid intersections weighted by block lengths (sx vs sz).
 // Populates pathNodeX[0..len-1], pathNodeZ[0..len-1] from start -> goal and returns path length.
-function solveGridPath(startIx, startIz, goalIx, goalIz, sx, sz) {
-  const sIx = clamp(round(startIx), -3, 3)
-  const sIz = clamp(round(startIz), -3, 3)
-  const gIx = clamp(round(goalIx), -3, 3)
-  const gIz = clamp(round(goalIz), -3, 3)
+function solveGridPath(startIx, startIz, goalIx, goalIz, sx, sz, city = null) {
+  let sIx = clamp(round(startIx), -3, 3)
+  let sIz = clamp(round(startIz), -3, 3)
+  let gIx = clamp(round(goalIx), -3, 3)
+  let gIz = clamp(round(goalIz), -3, 3)
+  if (city?.isBlockedNode?.(sIx, sIz)) sIx = 0
+  if (city?.isBlockedNode?.(gIx, gIz)) gIx = 0
   const start = nodeId(sIx, sIz)
   const goal = nodeId(gIx, gIz)
   if (start === goal) {
@@ -115,6 +117,7 @@ function solveGridPath(startIx, startIz, goalIx, goalIz, sx, sz) {
       const vx = ux + (k === 0 ? 1 : k === 1 ? -1 : 0)
       const vz = uz + (k === 2 ? 1 : k === 3 ? -1 : 0)
       if (vx < -3 || vx > 3 || vz < -3 || vz > 3) continue
+      if (city?.isBlockedNode?.(vx, vz)) continue
       const v = nodeId(vx, vz)
       if (dijVisited[v]) continue
       const nd = best + (k < 2 ? sx : sz)
@@ -147,8 +150,8 @@ function solveGridPath(startIx, startIz, goalIx, goalIz, sx, sz) {
 }
 
 // Find next grid intersection (ix, iz) on shortest path from start to goal on the 7x7 city grid.
-export function nextCityIntersection(startIx, startIz, goalIx, goalIz, sx, sz) {
-  const len = solveGridPath(startIx, startIz, goalIx, goalIz, sx, sz)
+export function nextCityIntersection(startIx, startIz, goalIx, goalIz, sx, sz, city = null) {
+  const len = solveGridPath(startIx, startIz, goalIx, goalIz, sx, sz, city)
   if (len <= 1) return { ix: pathNodeX[0], iz: pathNodeZ[0], nextIx: pathNodeX[0], nextIz: pathNodeZ[0] }
   const i1 = min(1, len - 1)
   const i2 = min(2, len - 1)
@@ -163,14 +166,16 @@ function isWallAt(city, x, z, margin = 0.25) {
   if (city.bypass(x, z)) {
     return abs(city.nearest(x, z).offset) > 8.9 - margin
   }
-  const gz = z - city.g(x)
-  const lx = x - city.f(gz)
+  const loc = city.local(x, z)
+  const lx = loc.x,
+    gz = loc.z
   if (abs(gz) > city.Z + 9.0 - margin) return true
   if (abs(lx) > city.X + 9.0 - margin) {
     // Allow open gateway corridors at (x = +/-X, z = +/-sz).
     if (abs(abs(gz) - city.sz) < 8.8) return false
     return true
   }
+  if (city.isPalace?.(lx, gz, 9.2 - margin)) return true
   const dx = abs(lx - round(lx / city.sx) * city.sx)
   const dz = abs(gz - round(gz / city.sz) * city.sz)
   return dx > 9.2 - margin && dz > 9.2 - margin
@@ -187,12 +192,12 @@ export function hasPoliceLineOfSight(sim, cop, tx, tz) {
   const maxSight = 155 * (1 - 0.12 * wet)
   if (dist > maxSight) return false
 
-  // Tunnel occlusion: if one end is inside a mountain tunnel and the other is outside (>28 m apart), sight is blocked.
+  // Tunnel occlusion: if one end is inside any tunnel/underpass and the other is outside (>28 m apart), sight is blocked.
   const cOut = city.outside(cop.x, cop.z)
   const tOut = city.outside(tx, tz)
-  if (dist > 28 && (cOut || tOut)) {
-    const cTun = cOut ? city.region.tunnel(city.region.nearest(cop.x, cop.z).s) : false
-    const tTun = tOut ? city.region.tunnel(city.region.nearest(tx, tz).s) : false
+  if (dist > 28) {
+    const cTun = city.surfaceAt(cop.x, cop.z).tunnel
+    const tTun = city.surfaceAt(tx, tz).tunnel
     if (cTun !== tTun) return false
   }
   if (dist <= 6) return true
@@ -273,13 +278,20 @@ function getSearchWaypoints(city, lastX, lastZ, lastYaw, roleIdx) {
   for (let i = 0; i < pat.length; i++) {
     const ix = clamp(baseIx + pat[i][0], -3, 3)
     const iz = clamp(baseIz + pat[i][1], -3, 3)
+    if (city.isBlockedNode?.(ix, iz)) continue
     if (!out.some((q) => q[0] === ix && q[1] === iz)) out.push([ix, iz])
   }
-  // Ensure at least 2 distinct nodes even at map corners.
+  // Ensure at least 2 distinct unblocked nodes even at map corners or beside the Imperial Palace.
   if (out.length < 2) {
     const altIx = baseIx > 0 ? baseIx - 1 : baseIx + 1
-    out.push([altIx, baseIz])
+    if (!city.isBlockedNode?.(altIx, baseIz) && !out.some((q) => q[0] === altIx && q[1] === baseIz)) {
+      out.push([altIx, baseIz])
+    } else {
+      const altIz = baseIz > 0 ? baseIz - 1 : baseIz + 1
+      out.push([baseIx, altIz])
+    }
   }
+  if (out.length < 2) out.push([0, 0])
   return out
 }
 
@@ -398,8 +410,18 @@ export function assignPoliceRoles(sim, chasingList, dt) {
         cByp = city.bypass(c.x, c.z)
       if (!cOut && !cByp) {
         const cLoc = city.local(c.x, c.z)
-        const sameCol = pOnVert && abs(cLoc.x - pIx * city.sx) < 10.5 && abs(pLoc.x - pIx * city.sx) < 10.5
-        const sameRow = !pOnVert && abs(cLoc.z - pIz * city.sz) < 10.5 && abs(pLoc.z - pIz * city.sz) < 10.5
+        const palaceColSplit =
+          city.isBlockedNode?.(pIx, -1) &&
+          min(cLoc.z, pLoc.z) < -9.2 &&
+          max(cLoc.z, pLoc.z) > -2 * city.sz + 9.2
+        const palaceRowSplit =
+          city.isBlockedNode?.(-1, pIz) &&
+          min(cLoc.x, pLoc.x) < -9.2 &&
+          max(cLoc.x, pLoc.x) > -2 * city.sx + 9.2
+        const sameCol =
+          pOnVert && !palaceColSplit && abs(cLoc.x - pIx * city.sx) < 10.5 && abs(pLoc.x - pIx * city.sx) < 10.5
+        const sameRow =
+          !pOnVert && !palaceRowSplit && abs(cLoc.z - pIz * city.sz) < 10.5 && abs(pLoc.z - pIz * city.sz) < 10.5
         if (sameCol || sameRow) {
           roadAlong = sameCol ? (cLoc.z - pLoc.z) * pDir : (cLoc.x - pLoc.x) * pDir
           roadDist = abs(roadAlong) + abs(lat) * 0.25
@@ -872,7 +894,7 @@ function sampleSplinePath(city, spline, cS, dir, startOff, targetOff, exitGoalIx
       // Incoming direction into the city from the gateway.
       const inX = isMountain ? 1 : -1
       const inZ = 0
-      const hop = nextCityIntersection(gwIx, gwIz, exitGoalIx, exitGoalIz, city.sx, city.sz)
+      const hop = nextCityIntersection(gwIx, gwIz, exitGoalIx, exitGoalIz, city.sx, city.sz, city)
       const outDx = (hop.ix - gwIx) * city.sx
       const outDz = (hop.iz - gwIz) * city.sz
       const outLen = hypot(outDx, outDz)
@@ -1135,39 +1157,52 @@ function pickStartGridNode(city, cop, cLocX, cLocZ, goalIx, goalIz) {
     const zLow = clamp(floor(cLocZ / city.sz), -3, 3)
     const zHigh = clamp(ceil(cLocZ / city.sz), -3, 3)
     if (zLow !== zHigh) {
-      const canGoLow = cLocZ > -city.Z + 14
-      const canGoHigh = cLocZ < city.Z - 14
-      const dLow =
-        abs(cLocZ - zLow * city.sz) +
-        abs(goalIx - cIx) * city.sx +
-        abs(goalIz - zLow) * city.sz +
-        (lFz > 0.08 && canGoHigh ? uTurnPenalty : 0)
-      const dHigh =
-        abs(cLocZ - zHigh * city.sz) +
-        abs(goalIx - cIx) * city.sx +
-        abs(goalIz - zHigh) * city.sz +
-        (lFz < -0.08 && canGoLow ? uTurnPenalty : 0)
-      startIz = dLow <= dHigh ? zLow : zHigh
+      const lowBlocked = !!city.isBlockedNode?.(cIx, zLow)
+      const highBlocked = !!city.isBlockedNode?.(cIx, zHigh)
+      if (lowBlocked && !highBlocked) startIz = zHigh
+      else if (highBlocked && !lowBlocked) startIz = zLow
+      else {
+        const canGoLow = cLocZ > -city.Z + 14 && !lowBlocked
+        const canGoHigh = cLocZ < city.Z - 14 && !highBlocked
+        const dLow =
+          abs(cLocZ - zLow * city.sz) +
+          abs(goalIx - cIx) * city.sx +
+          abs(goalIz - zLow) * city.sz +
+          (lFz > 0.08 && canGoHigh ? uTurnPenalty : 0)
+        const dHigh =
+          abs(cLocZ - zHigh * city.sz) +
+          abs(goalIx - cIx) * city.sx +
+          abs(goalIz - zHigh) * city.sz +
+          (lFz < -0.08 && canGoLow ? uTurnPenalty : 0)
+        startIz = dLow <= dHigh ? zLow : zHigh
+      }
     }
   } else if (!onVert && dxCol > 14) {
     const xLow = clamp(floor(cLocX / city.sx), -3, 3)
     const xHigh = clamp(ceil(cLocX / city.sx), -3, 3)
     if (xLow !== xHigh) {
-      const canGoLow = cLocX > -city.X + 14
-      const canGoHigh = cLocX < city.X - 14
-      const dLow =
-        abs(cLocX - xLow * city.sx) +
-        abs(goalIx - xLow) * city.sx +
-        abs(goalIz - cIz) * city.sz +
-        (lFx > 0.08 && canGoHigh ? uTurnPenalty : 0)
-      const dHigh =
-        abs(cLocX - xHigh * city.sx) +
-        abs(goalIx - xHigh) * city.sx +
-        abs(goalIz - cIz) * city.sz +
-        (lFx < -0.08 && canGoLow ? uTurnPenalty : 0)
-      startIx = dLow <= dHigh ? xLow : xHigh
+      const lowBlocked = !!city.isBlockedNode?.(xLow, cIz)
+      const highBlocked = !!city.isBlockedNode?.(xHigh, cIz)
+      if (lowBlocked && !highBlocked) startIx = xHigh
+      else if (highBlocked && !lowBlocked) startIx = xLow
+      else {
+        const canGoLow = cLocX > -city.X + 14 && !lowBlocked
+        const canGoHigh = cLocX < city.X - 14 && !highBlocked
+        const dLow =
+          abs(cLocX - xLow * city.sx) +
+          abs(goalIx - xLow) * city.sx +
+          abs(goalIz - cIz) * city.sz +
+          (lFx > 0.08 && canGoHigh ? uTurnPenalty : 0)
+        const dHigh =
+          abs(cLocX - xHigh * city.sx) +
+          abs(goalIx - xHigh) * city.sx +
+          abs(goalIz - cIz) * city.sz +
+          (lFx < -0.08 && canGoLow ? uTurnPenalty : 0)
+        startIx = dLow <= dHigh ? xLow : xHigh
+      }
     }
   }
+  if (city.isBlockedNode?.(startIx, startIz)) startIx = 0
   return { startIx, startIz, cIx, cIz, onVert, lFx, lFz }
 }
 
@@ -1366,6 +1401,7 @@ export function computePursuitPlan(sim, cop, roleIdx = 0) {
     }
   } else if (cByp) {
     const cRef = city.nearest(cop.x, cop.z)
+    inTunnel = !city.coast && !!city.bypassTunnel?.(cRef.s)
     if (pByp) {
       const pRef = city.nearest(tgtX, tgtZ)
       const pAlign = cos(pRef.yaw - tgtYaw) >= 0 ? 1 : -1
@@ -1407,6 +1443,7 @@ export function computePursuitPlan(sim, cop, roleIdx = 0) {
     }
   } else {
     // Cop is inside the 7x7 city street grid!
+    inTunnel = !city.coast && !!city.coreUnderpass?.(cop.x, cop.z)
     const cLoc = city.local(cop.x, cop.z)
     let exitSpline = null,
       exitStartS = 0,
@@ -1446,10 +1483,19 @@ export function computePursuitPlan(sim, cop, roleIdx = 0) {
 
     const cIx = clamp(round(cLoc.x / city.sx), -3, 3)
     const cIz = clamp(round(cLoc.z / city.sz), -3, 3)
+    if (city.isBlockedNode?.(gIx, gIz)) gIx = 0
+    const palaceColSplit =
+      city.isBlockedNode?.(cIx, -1) &&
+      min(cLoc.z, pLocZ) < -9.2 &&
+      max(cLoc.z, pLocZ) > -2 * city.sz + 9.2
+    const palaceRowSplit =
+      city.isBlockedNode?.(-1, cIz) &&
+      min(cLoc.x, pLocX) < -9.2 &&
+      max(cLoc.x, pLocX) > -2 * city.sx + 9.2
     let sameCol =
-      !pOut && !pByp && abs(cLoc.x - cIx * city.sx) < 9.0 && abs(pLocX - cIx * city.sx) < 9.0
+      !pOut && !pByp && !palaceColSplit && abs(cLoc.x - cIx * city.sx) < 9.0 && abs(pLocX - cIx * city.sx) < 9.0
     let sameRow =
-      !pOut && !pByp && abs(cLoc.z - cIz * city.sz) < 9.0 && abs(pLocZ - cIz * city.sz) < 9.0
+      !pOut && !pByp && !palaceRowSplit && abs(cLoc.z - cIz * city.sz) < 9.0 && abs(pLocZ - cIz * city.sz) < 9.0
 
     const cW1 = city.local(cop.x + fx * 0.5, cop.z + fz * 0.5)
     const cLFx = cW1.x - cLoc.x,
@@ -1490,7 +1536,11 @@ export function computePursuitPlan(sim, cop, roleIdx = 0) {
               ? clamp(pOffFromCenter + roleLat * (pDirZ < 0 ? 1 : -1), -5.8, 5.8)
               : 0)
           const latFromCol = (tgtCenterX - cIx * city.sx) * -travelDirZ
-          const endZ = travelDirZ > 0 ? city.Z : -city.Z
+          let endZ = travelDirZ > 0 ? city.Z : -city.Z
+          if (city.isBlockedNode?.(cIx, -1)) {
+            if (travelDirZ < 0 && cLoc.z >= -9.2) endZ = 0
+            else if (travelDirZ > 0 && cLoc.z <= -2 * city.sz + 9.2) endZ = -2 * city.sz
+          }
           const turnInX = cIx > 0 ? -1 : cIx < 0 ? 1 : pLocX >= cIx * city.sx ? 1 : -1
           sampleCityCornerChain(
             city,
@@ -1539,7 +1589,11 @@ export function computePursuitPlan(sim, cop, roleIdx = 0) {
               ? clamp(pOffFromCenter + roleLat * (pDirX > 0 ? 1 : -1), -5.8, 5.8)
               : 0)
           const latFromRow = (tgtCenterZ - cIz * city.sz) * travelDirX
-          const endX = travelDirX > 0 ? city.X : -city.X
+          let endX = travelDirX > 0 ? city.X : -city.X
+          if (city.isBlockedNode?.(-1, cIz)) {
+            if (travelDirX < 0 && cLoc.x >= -9.2) endX = 0
+            else if (travelDirX > 0 && cLoc.x <= -2 * city.sx + 9.2) endX = -2 * city.sx
+          }
           const turnInZ = cIz > 0 ? -1 : cIz < 0 ? 1 : pLocZ >= cIz * city.sz ? 1 : -1
           sampleCityCornerChain(
             city,
@@ -1590,7 +1644,7 @@ export function computePursuitPlan(sim, cop, roleIdx = 0) {
     } else if (!sameCol && !sameRow) {
       // Multi-block grid routing with exact Dijkstra + rounded 90-degree corner fillets!
       const st = pickStartGridNode(city, cop, cLoc.x, cLoc.z, gIx, gIz)
-      const pathLen = solveGridPath(st.startIx, st.startIz, gIx, gIz, city.sx, city.sz)
+      const pathLen = solveGridPath(st.startIx, st.startIz, gIx, gIz, city.sx, city.sz, city)
 
       // Determine current leg anchor P0 -> P1 -> P2 -> P3.
       let p1Ix = st.startIx,
@@ -1661,22 +1715,36 @@ export function computePursuitPlan(sim, cop, roleIdx = 0) {
           remZ = pLocZ - p1z
         const approachX = abs(p1x - p0x) >= abs(p1z - p0z)
         if (approachX) {
-          const hitOuterX = (p1Ix === 3 && p1x > p0x) || (p1Ix === -3 && p1x < p0x)
+          const dirApproach = p1x > p0x ? 1 : -1
+          const hitOuterX =
+            (p1Ix === 3 && dirApproach > 0) ||
+            (p1Ix === -3 && dirApproach < 0) ||
+            !!city.isBlockedNode?.(p1Ix + dirApproach, p1Iz)
           if (abs(remZ) > 6 || hitOuterX) {
-            const dirZ =
+            let dirZ =
               abs(remZ) > 3 ? Math.sign(remZ) : p1Iz >= 3 ? -1 : p1Iz <= -3 ? 1 : remZ >= 0 ? 1 : -1
-            p2x = p1x
-            p2z = clamp(p1z + dirZ * max(48, abs(remZ)), -city.Z, city.Z)
-            if (abs(p2z - p1z) > 10) hasP2 = true
+            if (city.isBlockedNode?.(p1Ix, p1Iz + dirZ)) dirZ = hitOuterX ? -dirZ : 0
+            if (dirZ && !city.isBlockedNode?.(p1Ix, p1Iz + dirZ)) {
+              p2x = p1x
+              p2z = clamp(p1z + dirZ * max(48, abs(remZ)), -city.Z, city.Z)
+              if (abs(p2z - p1z) > 10) hasP2 = true
+            }
           }
         } else {
-          const hitOuterZ = (p1Iz === 3 && p1z > p0z) || (p1Iz === -3 && p1z < p0z)
+          const dirApproach = p1z > p0z ? 1 : -1
+          const hitOuterZ =
+            (p1Iz === 3 && dirApproach > 0) ||
+            (p1Iz === -3 && dirApproach < 0) ||
+            !!city.isBlockedNode?.(p1Ix, p1Iz + dirApproach)
           if (abs(remX) > 6 || hitOuterZ) {
-            const dirX =
+            let dirX =
               abs(remX) > 3 ? Math.sign(remX) : p1Ix >= 3 ? -1 : p1Ix <= -3 ? 1 : remX >= 0 ? 1 : -1
-            p2x = clamp(p1x + dirX * max(48, abs(remX)), -city.X, city.X)
-            p2z = p1z
-            if (abs(p2x - p1x) > 10) hasP2 = true
+            if (city.isBlockedNode?.(p1Ix + dirX, p1Iz)) dirX = hitOuterZ ? -dirX : 0
+            if (dirX && !city.isBlockedNode?.(p1Ix + dirX, p1Iz)) {
+              p2x = clamp(p1x + dirX * max(48, abs(remX)), -city.X, city.X)
+              p2z = p1z
+              if (abs(p2x - p1x) > 10) hasP2 = true
+            }
           }
         }
       } else if (!exitSpline && hasP2 && p2Ix === gIx && p2Iz === gIz && !hasP3) {
@@ -1687,22 +1755,36 @@ export function computePursuitPlan(sim, cop, roleIdx = 0) {
           remZ = pLocZ - p2z
         const leg2X = abs(p2x - p1x) >= abs(p2z - p1z)
         if (leg2X) {
-          const hitOuterX = (p2Ix === 3 && p2x > p1x) || (p2Ix === -3 && p2x < p1x)
+          const dirLeg2 = p2x > p1x ? 1 : -1
+          const hitOuterX =
+            (p2Ix === 3 && dirLeg2 > 0) ||
+            (p2Ix === -3 && dirLeg2 < 0) ||
+            !!city.isBlockedNode?.(p2Ix + dirLeg2, p2Iz)
           if (abs(remZ) > 6 || hitOuterX) {
-            const dirZ =
+            let dirZ =
               abs(remZ) > 3 ? Math.sign(remZ) : p2Iz >= 3 ? -1 : p2Iz <= -3 ? 1 : remZ >= 0 ? 1 : -1
-            p3x = p2x
-            p3z = clamp(p2z + dirZ * max(48, abs(remZ)), -city.Z, city.Z)
-            if (abs(p3z - p2z) > 10) hasP3 = true
+            if (city.isBlockedNode?.(p2Ix, p2Iz + dirZ)) dirZ = hitOuterX ? -dirZ : 0
+            if (dirZ && !city.isBlockedNode?.(p2Ix, p2Iz + dirZ)) {
+              p3x = p2x
+              p3z = clamp(p2z + dirZ * max(48, abs(remZ)), -city.Z, city.Z)
+              if (abs(p3z - p2z) > 10) hasP3 = true
+            }
           }
         } else {
-          const hitOuterZ = (p2Iz === 3 && p2z > p1z) || (p2Iz === -3 && p2z < p1z)
+          const dirLeg2 = p2z > p1z ? 1 : -1
+          const hitOuterZ =
+            (p2Iz === 3 && dirLeg2 > 0) ||
+            (p2Iz === -3 && dirLeg2 < 0) ||
+            !!city.isBlockedNode?.(p2Ix, p2Iz + dirLeg2)
           if (abs(remX) > 6 || hitOuterZ) {
-            const dirX =
+            let dirX =
               abs(remX) > 3 ? Math.sign(remX) : p2Ix >= 3 ? -1 : p2Ix <= -3 ? 1 : remX >= 0 ? 1 : -1
-            p3x = clamp(p2x + dirX * max(48, abs(remX)), -city.X, city.X)
-            p3z = p2z
-            if (abs(p3x - p2x) > 10) hasP3 = true
+            if (city.isBlockedNode?.(p2Ix + dirX, p2Iz)) dirX = hitOuterZ ? -dirX : 0
+            if (dirX && !city.isBlockedNode?.(p2Ix + dirX, p2Iz)) {
+              p3x = clamp(p2x + dirX * max(48, abs(remX)), -city.X, city.X)
+              p3z = p2z
+              if (abs(p3x - p2x) > 10) hasP3 = true
+            }
           }
         }
       }
@@ -1784,6 +1866,7 @@ function pickNextRoamNode(sim, cop, prevIx, prevIz, curIx, curIz) {
     const nx = curIx + dirs[i][0]
     const nz = curIz + dirs[i][1]
     if (nx < -3 || nx > 3 || nz < -3 || nz > 3) continue
+    if (sim.city?.isBlockedNode?.(nx, nz)) continue
     if (nx === prevIx && nz === prevIz) continue // strictly no 180-degree U-turns!
     const straight = dirs[i][0] === inDx && dirs[i][1] === inDz
     cands.push({ ix: nx, iz: nz, straight })
@@ -1842,47 +1925,76 @@ function initRoamChain(sim, city, cop, cLoc) {
   const setupVert = () => {
     let dirZ = abs(lFz) > 0.04 ? (lFz >= 0 ? 1 : -1) : nearIz >= 3 ? -1 : 1
     let zNext = dirZ > 0 ? clamp(ceil(cLoc.z / city.sz), -3, 3) : clamp(floor(cLoc.z / city.sz), -3, 3)
-    if (abs(zNext * city.sz - cLoc.z) < 14 && zNext + dirZ >= -3 && zNext + dirZ <= 3) zNext += dirZ
-    // If pointing off the outer boundary wall, turn along the valid horizontal perimeter street instead of reversing.
-    if (zNext * city.sz * dirZ <= cLoc.z * dirZ + 4 && (zNext === 3 || zNext === -3)) return false
+    if (city.isBlockedNode?.(nearIx, zNext)) return false
+    if (
+      abs(zNext * city.sz - cLoc.z) < 14 &&
+      zNext + dirZ >= -3 &&
+      zNext + dirZ <= 3 &&
+      !city.isBlockedNode?.(nearIx, zNext + dirZ)
+    )
+      zNext += dirZ
+    // If pointing off the outer boundary wall or Imperial Palace moat, turn along the valid horizontal perimeter street instead of reversing.
+    if (
+      zNext * city.sz * dirZ <= cLoc.z * dirZ + 4 &&
+      (zNext === 3 || zNext === -3 || city.isBlockedNode?.(nearIx, zNext + dirZ))
+    )
+      return false
     p1Ix = nearIx
     p1Iz = zNext
     p0Ix = nearIx
     p0Iz = clamp(zNext - dirZ, -3, 3)
-    if (p0Iz === p1Iz) p0Iz = zNext >= 3 ? 2 : -2
+    if (p0Iz === p1Iz || city.isBlockedNode?.(p0Ix, p0Iz)) p0Iz = zNext >= 3 ? 2 : zNext <= -3 ? -2 : zNext - dirZ
+    if (city.isBlockedNode?.(p0Ix, p0Iz)) return false
     return true
   }
   const setupHoriz = () => {
     let dirX = abs(lFx) > 0.04 ? (lFx >= 0 ? 1 : -1) : nearIx >= 3 ? -1 : 1
     let xNext = dirX > 0 ? clamp(ceil(cLoc.x / city.sx), -3, 3) : clamp(floor(cLoc.x / city.sx), -3, 3)
-    if (abs(xNext * city.sx - cLoc.x) < 14 && xNext + dirX >= -3 && xNext + dirX <= 3) xNext += dirX
-    if (xNext * city.sx * dirX <= cLoc.x * dirX + 4 && (xNext === 3 || xNext === -3)) return false
+    if (city.isBlockedNode?.(xNext, nearIz)) return false
+    if (
+      abs(xNext * city.sx - cLoc.x) < 14 &&
+      xNext + dirX >= -3 &&
+      xNext + dirX <= 3 &&
+      !city.isBlockedNode?.(xNext + dirX, nearIz)
+    )
+      xNext += dirX
+    if (
+      xNext * city.sx * dirX <= cLoc.x * dirX + 4 &&
+      (xNext === 3 || xNext === -3 || city.isBlockedNode?.(xNext + dirX, nearIz))
+    )
+      return false
     p1Ix = xNext
     p1Iz = nearIz
     p0Ix = clamp(xNext - dirX, -3, 3)
     p0Iz = nearIz
-    if (p0Ix === p1Ix) p0Ix = xNext >= 3 ? 2 : -2
+    if (p0Ix === p1Ix || city.isBlockedNode?.(p0Ix, p0Iz)) p0Ix = xNext >= 3 ? 2 : xNext <= -3 ? -2 : xNext - dirX
+    if (city.isBlockedNode?.(p0Ix, p0Iz)) return false
     return true
   }
 
+  const fallbackNeighbor = () => {
+    p0Ix = nearIx
+    p0Iz = nearIz
+    const cands = [
+      [nearIx > 0 ? nearIx - 1 : nearIx + 1, nearIz],
+      [nearIx > 0 ? nearIx + 1 : nearIx - 1, nearIz],
+      [nearIx, nearIz > 0 ? nearIz - 1 : nearIz + 1],
+      [nearIx, nearIz > 0 ? nearIz + 1 : nearIz - 1],
+    ]
+    for (const [cx, cz] of cands) {
+      if (cx >= -3 && cx <= 3 && cz >= -3 && cz <= 3 && !city.isBlockedNode?.(cx, cz)) {
+        p1Ix = cx
+        p1Iz = cz
+        return
+      }
+    }
+    p1Ix = 0
+    p1Iz = 0
+  }
   if (onVert) {
-    if (!setupVert()) {
-      if (!setupHoriz()) {
-        p0Ix = nearIx
-        p0Iz = nearIz
-        p1Ix = nearIx > 0 ? nearIx - 1 : nearIx + 1
-        p1Iz = nearIz
-      }
-    }
+    if (!setupVert() && !setupHoriz()) fallbackNeighbor()
   } else {
-    if (!setupHoriz()) {
-      if (!setupVert()) {
-        p0Ix = nearIx
-        p0Iz = nearIz
-        p1Ix = nearIx
-        p1Iz = nearIz > 0 ? nearIz - 1 : nearIz + 1
-      }
-    }
+    if (!setupHoriz() && !setupVert()) fallbackNeighbor()
   }
 
   const p2 = pickNextRoamNode(sim, cop, p0Ix, p0Iz, p1Ix, p1Iz)
@@ -1932,10 +2044,11 @@ export function computePatrolPlan(sim, cop) {
   if (city.bypass(cop.x, cop.z)) {
     cop.roamP0 = null
     const cRef = city.nearest(cop.x, cop.z)
+    const inTunnel = !city.coast && !!city.bypassTunnel?.(cRef.s)
     const dir = cop.patrolSplineDir || (cos(cRef.yaw - cop.yaw) >= 0 ? 1 : -1)
     const splOff = dir * laneOff
     sampleSplinePath(city, city, cRef.s, dir, cRef.offset, splOff, 3, 0, false)
-    const res = analyzeTrajectory(sim, cop, max(patrolSpeed, 17), false, wallScratch, obsScratch, false)
+    const res = analyzeTrajectory(sim, cop, max(patrolSpeed, 17), false, wallScratch, obsScratch, inTunnel)
     res.distToPlayer = distToPlayer
     res.closingSpeed = 0
     return res
@@ -2023,7 +2136,8 @@ export function computePatrolPlan(sim, cop) {
     cop.roamP3 = pickNextRoamNode(sim, cop, cop.roamP1[0], cop.roamP1[1], cop.roamP2[0], cop.roamP2[1])
   }
 
-  const res = analyzeTrajectory(sim, cop, patrolSpeed, false, wallScratch, obsScratch, false)
+  const inTunnel = !city.coast && !!city.coreUnderpass?.(cop.x, cop.z)
+  const res = analyzeTrajectory(sim, cop, patrolSpeed, false, wallScratch, obsScratch, inTunnel)
   res.distToPlayer = distToPlayer
   res.closingSpeed = 0
   return res

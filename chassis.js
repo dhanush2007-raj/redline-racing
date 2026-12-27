@@ -121,8 +121,8 @@ export class Suspension {
         w.curb = abs(offset) > 8.92 && abs(offset) < 9.77
         w.off = abs(offset) >= 9.77
         w.terrain = circuitSurface(offset, dist, sim.road.ds) + rough
-      } else if (sim.mile) {
-        const s = sim.mile.s - w.mountZ * cos(p.yaw - sim.mile.yaw) - w.x * sin(p.yaw - sim.mile.yaw)
+      } else if (sim.roadBase) {
+        const s = sim.roadBase.s - w.mountZ * cos(p.yaw - sim.roadBase.yaw) - w.x * sin(p.yaw - sim.roadBase.yaw)
         const joints = sim.tunnel ? Math.exp(-Math.pow(Math.sin((s * Math.PI) / 15) * 31, 2)) * 0.006 : 0
         w.terrain = rough * 0.76 + joints
       } else {

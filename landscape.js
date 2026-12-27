@@ -65,22 +65,40 @@ export function landscape(scene, sim, asphalt, glow) {
     solid = new T.MeshLambertMaterial(),
     bright = basic(0xffffff)
   const steel = new T.MeshLambertMaterial({ color: 0x747c82, side: T.DoubleSide })
-  const lining = texture(512, 512, (c) => {
-    c.fillStyle = '#464850'
-    c.fillRect(0, 0, 512, 512)
-    for (let i = 0; i < 12500; i++) {
-      c.fillStyle = rand() < 0.5 ? '#0002' : '#fff1'
-      c.fillRect(rand() * 512, rand() * 512, 2, 3)
-    }
-    for (let i = 0; i < 512; i += 64) {
-      c.fillStyle = '#11141b'
-      c.fillRect(i, 0, 3, 512)
-    }
-    c.fillStyle = '#181b23'
-    c.fillRect(0, 0, 512, 5)
-  })
+  const loader = new T.TextureLoader()
+  const loadTokyoTex = (file, rx = 1, ry = 1) => {
+    const t = loader.load('assets/' + file + '.webp')
+    t.colorSpace = T.SRGBColorSpace
+    t.wrapS = t.wrapT = T.RepeatWrapping
+    t.repeat.set(rx, ry)
+    t.anisotropy = 4
+    return t
+  }
+  const lining = city.coast
+    ? texture(512, 512, (c) => {
+        c.fillStyle = '#464850'
+        c.fillRect(0, 0, 512, 512)
+        for (let i = 0; i < 12500; i++) {
+          c.fillStyle = rand() < 0.5 ? '#0002' : '#fff1'
+          c.fillRect(rand() * 512, rand() * 512, 2, 3)
+        }
+        for (let i = 0; i < 512; i += 64) {
+          c.fillStyle = '#11141b'
+          c.fillRect(i, 0, 3, 512)
+        }
+        c.fillStyle = '#181b23'
+        c.fillRect(0, 0, 512, 5)
+      })
+    : loadTokyoTex('tokyo-tile', 4, 2)
   lining.wrapT = T.RepeatWrapping
-  const tunnel = new T.MeshLambertMaterial({ map: lining, side: T.DoubleSide })
+  const tunnel = new T.MeshLambertMaterial({
+    map: lining,
+    color: city.coast ? 0xffffff : 0xc8ccd2,
+    side: T.DoubleSide,
+  })
+  const concreteMat = !city.coast
+    ? new T.MeshLambertMaterial({ map: loadTokyoTex('tokyo-concrete', 2, 1), color: 0xbac0c8 })
+    : null
   const grassMap = texture(512, 512, (c) => {
     c.fillStyle = '#858349'
     c.fillRect(0, 0, 512, 512)
@@ -189,7 +207,9 @@ export function landscape(scene, sim, asphalt, glow) {
       }
     }
   }
-  const panels = ['EXPRESSWAY', 'SUMMIT  TUNNEL', 'MOUNTAIN  PASS', 'VALLEY  FARMS', 'CITY  CENTRE']
+  const panels = city.coast
+    ? ['EXPRESSWAY', 'SUMMIT  TUNNEL', 'MOUNTAIN  PASS', 'VALLEY  FARMS', 'CITY  CENTRE']
+    : ['SHUTO  ROUTE 4 · 新宿', 'CHIYODA  TUNNEL · 千代田', 'HAKONE  PASS · 箱根', 'TAMA  VALLEY · 多摩', 'CENTRAL  TOKYO · C1']
   const chunk = 112
   const range = (p) =>
     Math.max(0, Math.min(1, (p.s / r.length - 0.22) * 30, (0.69 - p.s / r.length) * 30))
@@ -208,7 +228,8 @@ export function landscape(scene, sim, asphalt, glow) {
       paint = batch(group, box, solid),
       light = batch(group, box, bright),
       plant = batch(group, billboard, coastal ? palms : trees, true),
-      shine = batch(group, billboard, flare)
+      shine = batch(group, billboard, flare),
+      pier = concreteMat ? batch(group, box, concreteMat, true) : null
     const tree = (p, ...params) => {
       if (city.clearForTree(p.x, p.z)) plant(p, ...params)
     }
@@ -345,6 +366,14 @@ export function landscape(scene, sim, asphalt, glow) {
           light(at(8.1), 8.86, 1.32, 0.17, 0.5, 0xffecc7)
           shine(at(8.1), 8.75, 7, 6, 1, 0xffca82)
         }
+        // Shuto Route 4 urban expressway approach: sound walls & viaduct piers on Tokyo city entries
+        if (!city.coast && (t < 0.18 || t > 0.88)) {
+          if (i % 2 === 0) add(at(10.18), 1.48, 0.22, 1.65, 6.2, 0x798490)
+          if (pier && i % 9 === 0 && q.y > 2.5) {
+            const h = Math.min(24, q.y + 4)
+            pier(at(6.5), -h * 0.5 - 0.5, 1.9, h, 2.2, 0xd4d8de)
+          }
+        }
         const curve = sin(r.at(s + 16).yaw - q.yaw)
         if (i % 4 === 0 && curve * side < -0.075) {
           add(at(9.88), 1.7, 1.8, 1.45, 0.14, 0x141619)
@@ -392,6 +421,7 @@ export function landscape(scene, sim, asphalt, glow) {
     light.finish()
     plant.finish()
     shine.finish()
+    pier?.finish()
   }
   for (const [index, t] of [0.016, 0.242, 0.345, 0.728, 0.948].entries()) {
     const q = r.at(t * r.length)

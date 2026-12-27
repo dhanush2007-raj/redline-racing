@@ -46,22 +46,22 @@ function facade(rand, night, miami) {
 }
 function signs(rand) {
   const texts = [
-    'カラオケ',
-    '夜の東京',
-    'ゲーム',
-    'ラーメン',
-    '高速道路',
-    'ネオン',
+    '銀座四丁目',
+    '東京駅',
+    '丸の内',
+    '日本橋',
+    '高速C1',
+    '有楽町',
     '珈琲店',
-    '新宿駅',
-    'ミライ',
-    'スタジオ',
+    '地下鉄',
+    '日比谷',
+    '新橋駅',
     'ホテル',
-    '焼き鳥',
-    'ツバサ',
+    '神田駅',
+    'ラーメン',
     '東京湾',
-    '居酒屋',
-    'シネマ',
+    'デパート',
+    '夜の東京',
   ]
   return texture(1024, 1024, (c) => {
     texts.forEach((s, i) => {
@@ -281,8 +281,18 @@ export function environment(scene, sim, glow) {
     if (color === roadMat && sim.city) {
       const points = plane.geometry.attributes.position
       for (let i = 0; i < points.count; i++) {
-        const p = sim.city.world(points.getX(i), -points.getY(i))
-        points.setXYZ(i, p.x, -p.z, elevation(p.x, p.z))
+        const lx = points.getX(i),
+          lz = -points.getY(i)
+        const p = sim.city.world(lx, lz)
+        const moatCut =
+          !miami &&
+          lx > -2 * sim.stepX + 10.6 &&
+          lx < -10.6 &&
+          lz > -2 * sim.stepZ + 10.6 &&
+          lz < -10.6
+            ? -2.6
+            : 0
+        points.setXYZ(i, p.x, -p.z, elevation(p.x, p.z) + moatCut)
       }
     } else if (race) {
       // Concentrate the grass mesh around both circuits and keep a distant skirt.
@@ -308,50 +318,71 @@ export function environment(scene, sim, glow) {
   leafMap.repeat.x = to - from
   const wind = { value: 0 },
     player = { value: new T.Vector2() }
-  const foliage = new T.MeshBasicMaterial({ map: leafMap, side: T.DoubleSide, alphaTest: 0.46 })
-  foliage.onBeforeCompile = (s) => {
-    s.uniforms.wind = wind
-    s.uniforms.car = player
-    s.vertexShader =
-      'uniform float wind; uniform vec2 car;\n' +
-      s.vertexShader
-        .replace(
-          '#include <begin_vertex>',
-          `
+  const makeFoliageMat = (map) => {
+    const mat = new T.MeshBasicMaterial({ map, side: T.DoubleSide, alphaTest: 0.46 })
+    mat.onBeforeCompile = (s) => {
+      s.uniforms.wind = wind
+      s.uniforms.car = player
+      s.vertexShader =
+        'uniform float wind; uniform vec2 car;\n' +
+        s.vertexShader
+          .replace(
+            '#include <begin_vertex>',
+            `
    vec3 transformed = vec3(position);
    vec2 loc=instanceMatrix[3].xz;
    transformed.x+=pow(uv.y,2.)*sin(wind*2.+loc.y+uv.y)*(.019+.061*(1.-smoothstep(0.,18.,distance(car,loc))));
   `,
-        )
-        .replace(
-          '#include <project_vertex>',
-          `
+          )
+          .replace(
+            '#include <project_vertex>',
+            `
        vec4 center=modelViewMatrix*instanceMatrix*vec4(0.,0.,0.,1.);
        vec4 mvPosition=center;
        mvPosition.xyz+=vec3(transformed.x*length(instanceMatrix[0].xyz),0.,0.)+mat3(modelViewMatrix)*instanceMatrix[1].xyz*transformed.y;
        gl_Position=projectionMatrix*mvPosition;
       `,
-        )
+          )
+    }
+    return mat
   }
-  function tree(x, z, h) {
+  const foliage = makeFoliageMat(leafMap)
+  const extraFoliage = []
+  let ginkgoMat = null,
+    pineMat = null
+  if (!race && !miami) {
+    const gTex = new T.TextureLoader().load('assets/tokyo-ginkgo.webp')
+    gTex.colorSpace = T.SRGBColorSpace
+    gTex.anisotropy = 4
+    ginkgoMat = makeFoliageMat(gTex)
+    const pTex = loadMap('trees')
+    pTex.offset.x = 0.681
+    pTex.repeat.x = 0.318
+    pineMat = makeFoliageMat(pTex)
+    extraFoliage.push(ginkgoMat, pineMat)
+  }
+  function tree(x, z, h, species = 'default', baseY = 0) {
     if (sim.city) {
       const q = sim.city.world(x, z)
       if (!sim.city.clearForTree(q.x, q.z)) return
     }
-    for (const a of [0])
-      batch.add(
-        'tree',
-        () => new T.PlaneGeometry(1, 1, 1, 5),
-        () => foliage,
-        night ? 0xc09abc : 0xffeed8,
-        x,
-        h * 0.492,
-        z,
-        h * (miami ? 0.76 : race ? 0.61 : 0.87),
-        h,
-        1,
-        a,
-      )
+    const useGinkgo = species === 'ginkgo' && ginkgoMat
+    const usePine = species === 'pine' && pineMat
+    const key = useGinkgo ? 'treeGinkgo' : usePine ? 'treePine' : 'tree'
+    const mat = useGinkgo ? ginkgoMat : usePine ? pineMat : foliage
+    const aspect = useGinkgo ? 0.84 : usePine ? 0.66 : miami ? 0.76 : race ? 0.61 : 0.87
+    const col = useGinkgo
+      ? night
+        ? 0xd6b876
+        : 0xffe8a8
+      : usePine
+        ? night
+          ? 0x7a9688
+          : 0xc2d8c2
+        : night
+          ? 0xc09abc
+          : 0xffeed8
+    batch.add(key, () => new T.PlaneGeometry(1, 1, 1, 5), () => mat, col, x, baseY + h * 0.492, z, h * aspect, h, 1, 0)
   }
   const windows = miami ? repeat(loadMap('miami')) : facade(rand, night, miami)
   function tower(x, z, w, h, d) {
@@ -413,7 +444,7 @@ export function environment(scene, sim, glow) {
     const { X, Z, stepX: sx, stepZ: sz } = sim
     roadTex.repeat.set((X + 10) / 5, (Z + 10) / 5)
     ground(X * 2 + 20, Z * 2 + 20, roadMat, 0, 0, 0)
-    if (miami) {
+    const makeWater = (deepDay = 'vec3(.009,.19,.23)', skyDay = 'vec3(.13,.39,.58)') => {
       const water = new T.MeshBasicMaterial({ color: 0x325775 })
       water.onBeforeCompile = (s) => {
         s.uniforms.t = wind
@@ -436,8 +467,8 @@ export function environment(scene, sim, glow) {
         vec3 viewDir=normalize(cameraPosition-seaPos);
         float ripples=wave*exp(-dist*.018);
         float fresnel=pow(1.-clamp(viewDir.y+ripples*.13,0.,1.),5.);
-        vec3 deep=mix(vec3(.002,.006,.024),vec3(.009,.19,.23),daylight);
-        vec3 sky=mix(vec3(.013,.021,.07),vec3(.13,.39,.58),daylight);
+        vec3 deep=mix(vec3(.002,.006,.024),${deepDay},daylight);
+        vec3 sky=mix(vec3(.013,.021,.07),${skyDay},daylight);
         sky=mix(sky,vec3(.48,.245,.23),dusk);
         outgoingLight=mix(deep,sky,fresnel*.86)*(.89+.52*ripples);
         float glint=pow(max(0.,dot(viewDir,normalize(vec3(-1.,.12,.47)))),32.);
@@ -447,15 +478,218 @@ export function environment(scene, sim, glow) {
        `,
           )
       }
-      ground(2900, 2900, water, 0, 0, -1)
-    } else ground(2900, 2900, 0x151925, 0, 0, -1)
+      return water
+    }
+    const loadTokyoAsset = (name, rx = 1, ry = 1) => {
+      const t = new T.TextureLoader().load('assets/' + name + '.webp')
+      t.colorSpace = T.SRGBColorSpace
+      t.wrapS = t.wrapT = T.RepeatWrapping
+      t.repeat.set(rx, ry)
+      t.anisotropy = 4
+      return t
+    }
+    let stoneMat, concreteMat, tileMat, brickMat, roofMat, facadeMat, paverMat
+    const texBox = (key, mat, color, x, y, z, w, h, d, yaw = 0, rz = 0) =>
+      batch.add(key, boxGeo, () => mat, color, x, y, z, w, h, d, yaw, 0, rz)
+    if (miami) {
+      ground(2900, 2900, makeWater(), 0, 0, -1)
+    } else {
+      // Central Tokyo architectural PBR/Lambert photo materials (lit naturally by 24h day/night sky,
+      // metric UV tileSize in meters so bricks/stones/tiles/pavers never stretch across long walls)
+      const makeTokyoMat = (file, tileSize) => {
+        const mat = new T.MeshLambertMaterial({ map: loadTokyoAsset(file, 1, 1) })
+        mat.userData.tileSize = tileSize
+        return mat
+      }
+      stoneMat = makeTokyoMat('tokyo-stone', 4.2)
+      concreteMat = makeTokyoMat('tokyo-concrete', 5.5)
+      tileMat = makeTokyoMat('tokyo-tile', 2.6)
+      brickMat = makeTokyoMat('tokyo-brick', 2.4)
+      roofMat = makeTokyoMat('tokyo-roof', 3.8)
+      facadeMat = makeTokyoMat('tokyo-facade', 5.0)
+      paverMat = makeTokyoMat('tokyo-paver', 4.5)
+
+      // Base ground under west/north/core urban grid (strictly west of X + 14 so Sumida water & Bay Tunnel stay unobstructed)
+      ground(1280, 1900, 0x171d29, -242, -60, -2.35)
+      const tokyoWater = makeWater('vec3(.012,.095,.145)', 'vec3(.11,.31,.49)')
+      // Sumida River & Tokyo Bay waterfront (East of Central Tokyo, carved cleanly only under the submerged tunnel trough)
+      const bayGeo = new T.PlaneGeometry(1650, 2400, 160, 200)
+      const bp = bayGeo.attributes.position
+      for (let k = 0; k < bp.count; k++) {
+        const wx = X + 838 + bp.getX(k),
+          wz = 120 - bp.getY(k)
+        let wy = -1.65
+        if (sim.city.bypass(wx, wz)) {
+          const hit = sim.city.nearest(wx, wz)
+          if (Math.abs(hit.offset) < 19 && hit.s > 775 && hit.y < -0.2) {
+            wy = Math.min(wy, hit.y - 2.8)
+          }
+        }
+        bp.setZ(k, wy + 1.65)
+      }
+      bayGeo.computeVertexNormals()
+      const bayMesh = mesh(scene, bayGeo, tokyoWater, X + 838, -1.65, 120)
+      bayMesh.rotation.x = -PI / 2
+      // Southeast Tokyo Bay extension
+      ground(920, 960, tokyoWater, 260, Z + 506, -1.65)
+      // Sotobori Outer Moat canal along the northwest edge
+      ground(48, 250, tokyoWater, -X - 42, -264, -1.35)
+      // Imperial Palace Inner Moat (Uchibori): curved plane matching city.world() inside the recessed moat cut
+      const moatGeo = new T.PlaneGeometry(236, 236, 36, 36)
+      const mp = moatGeo.attributes.position
+      for (let k = 0; k < mp.count; k++) {
+        const lx = -128 + mp.getX(k),
+          lz = -128 - mp.getY(k)
+        const w = sim.city.world(lx, lz)
+        mp.setXYZ(k, w.x, -w.z, elevation(w.x, w.z) - 0.78)
+      }
+      moatGeo.computeVertexNormals()
+      const moatMesh = mesh(scene, moatGeo, tokyoWater, 0, 0, 0)
+      moatMesh.rotation.x = -PI / 2
+
+      // Imperial Palace (Kokyo) stone moat embankments, ishigaki citadel ramparts, Edo yagura watchtowers & Nijubashi Bridge
+      // 1. Outer moat stone retaining walls along Uchibori-dori (3.6 m thick so the 2.5 m road-cut skirt is 100% concealed)
+      for (let s = 0; s < 8; s++) {
+        const seg = -244 + (s + 0.5) * 29.0
+        texBox('tkStone', stoneMat, 0xd8dce0, seg, -0.6, -12.1, 29.1, 3.2, 3.6)
+        texBox('tkStone', stoneMat, 0xd8dce0, seg, -0.6, -243.9, 29.1, 3.2, 3.6)
+        texBox('tkStone', stoneMat, 0xd8dce0, -12.1, -0.65, seg, 3.6, 3.1, 29.1)
+        texBox('tkStone', stoneMat, 0xd8dce0, -243.9, -0.65, seg, 3.6, 3.1, 29.1)
+        // Low Edo stone parapet & iron rail bordering Uchibori-dori moat
+        box(0x525a68, seg, 1.15, -10.5, 29.0, 0.14, 0.16)
+        box(0x525a68, seg, 1.15, -245.5, 29.0, 0.14, 0.16)
+        box(0x525a68, -10.5, 1.15, seg, 0.16, 0.14, 29.0)
+        box(0x525a68, -245.5, 1.15, seg, 0.16, 0.14, 29.0)
+      }
+      // 2. Inner Imperial Citadel sloped ishigaki stone ramparts rising out of the moat water
+      for (let s = 0; s < 6; s++) {
+        const seg = -212 + (s + 0.5) * 28.0
+        texBox('tkStone', stoneMat, 0xe4e2dc, seg, 1.4, -44, 28.1, 6.8, 4.2)
+        texBox('tkStone', stoneMat, 0xe4e2dc, seg, 1.4, -212, 28.1, 6.8, 4.2)
+        texBox('tkStone', stoneMat, 0xe4e2dc, -44, 1.38, seg, 4.2, 6.76, 28.1)
+        texBox('tkStone', stoneMat, 0xe4e2dc, -212, 1.38, seg, 4.2, 6.76, 28.1)
+      }
+      // Lush landscaped Edo Palace citadel plateau seated cleanly inside the ishigaki stone rim (zero Z-fighting)
+      box(0x2d4a34, -128, 4.45, -128, 160, 0.5, 160)
+      // Central Imperial Palace Kyuden courtyard & traditional dark-tiled Edo roof silhouette
+      texBox('tkPaver', paverMat, 0xd8d6ce, -128, 4.82, -128, 56, 0.24, 42)
+      box(0xeae6dc, -128, 8.0, -128, 42, 6.2, 22)
+      texBox('tkRoof', roofMat, 0x9aa4ae, -128, 11.9, -128, 48, 2.2, 28)
+      texBox('tkRoof', roofMat, 0x828e98, -128, 13.6, -128, 34, 1.4, 18)
+      // 4 Traditional Edo Castle corner yagura watchtowers (Tatsumi, Sakuradamon, Fujimi, Kitahanebashi)
+      for (const [yx, yz] of [
+        [-48, -48],
+        [-208, -48],
+        [-48, -208],
+        [-208, -208],
+      ]) {
+        texBox('tkStone', stoneMat, 0xe6e4de, yx, 3.6, yz, 17, 7.6, 17)
+        box(0xf2efe8, yx, 9.6, yz, 12.5, 5.2, 12.5)
+        texBox('tkRoof', roofMat, 0x929da8, yx, 12.7, yz, 15.8, 1.4, 15.8)
+        box(0xf2efe8, yx, 15.0, yz, 8.6, 3.6, 8.6)
+        texBox('tkRoof', roofMat, 0x84909c, yx, 17.5, yz, 11.8, 1.7, 11.8)
+        box(0xffdf9a, yx, 9.4, yz, 12.7, 0.5, 3.2, 0, true)
+      }
+      // Nijubashi Double-Arch Stone Bridge & Seimon Edo Gatehouse spanning the east moat facing Hibiya-dori
+      texBox('tkStone', stoneMat, 0xe2dfd8, -27.5, 0.65, -128, 33, 1.8, 11.5)
+      for (const side of [-1, 1]) {
+        texBox('tkStone', stoneMat, 0xd8d5ce, -27.5, 2.0, -128 + side * 5.2, 33, 1.1, 0.85)
+        for (const lx of [-38, -27.5, -17]) {
+          box(0x28303b, lx, 3.0, -128 + side * 5.2, 0.4, 1.6, 0.4)
+          box(0xffe0a0, lx, 3.9, -128 + side * 5.2, 0.55, 0.55, 0.55, 0, true)
+        }
+      }
+      // Seimon Imperial Gatehouse welcoming Nijubashi into the citadel rampart
+      box(0x1f1916, -42.4, 3.1, -128, 2.6, 4.8, 8.2)
+      box(0xf0ece4, -44.2, 7.4, -128, 7.6, 3.8, 16.5)
+      texBox('tkRoof', roofMat, 0x86929e, -44.2, 10.1, -128, 10.4, 1.9, 19.5)
+      box(0xffe09c, -40.25, 7.4, -128, 0.22, 0.75, 11.2, 0, true)
+      // Imperial Palace pine, sakura & golden ginkgo groves inside the castle grounds
+      for (let p = 0; p < 52; p++) {
+        const px = -202 + rand() * 148
+        const pz = -202 + rand() * 148
+        if (Math.abs(px + 128) < 30 && Math.abs(pz + 128) < 22) continue
+        const sp = p % 5 === 0 ? 'default' : p % 4 === 0 ? 'ginkgo' : 'pine'
+        tree(px, pz, 8 + rand() * 6, sp, 4.7)
+      }
+    }
     const block = loadMap(miami ? 'miami' : 'block')
     const neon = signs(rand)
     for (let i = -3; i < 3; i++)
       for (let j = -3; j < 3; j++) {
         const x = sx * i,
           z = sz * j
-        box(miami ? 0xceae95 : 0x596076, x + sx / 2, 0.065, z + sz / 2, sx - 20, 0.19, sz - 20)
+        // Skip building generation inside the 4 Imperial Palace blocks (-2..-1, -2..-1) on Tokyo
+        if (!miami && i >= -2 && i <= -1 && j >= -2 && j <= -1) continue
+        // Hibiya Park in block (-1, 0): lush civic park, stone perimeter, paved plazas, pond, sakura & ginkgo groves
+        if (!miami && i === -1 && j === 0) {
+          texBox('tkPaver', paverMat, 0xd4d0c8, x + sx / 2, 0.08, z + sz / 2, sx - 20, 0.2, sz - 20)
+          box(0x2b4832, x + sx / 2, 0.22, z + sz / 2, sx - 32, 0.16, sz - 32)
+          // Crosswalk park promenades
+          texBox('tkPaver', paverMat, 0xdcd8d0, x + sx / 2, 0.28, z + sz / 2, 8.5, 0.14, sz - 26)
+          texBox('tkPaver', paverMat, 0xdcd8d0, x + sx / 2, 0.28, z + sz / 2, sx - 26, 0.14, 8.5)
+          // Central Hibiya fountain basin & warm illuminated jet
+          texBox('tkStone', stoneMat, 0xdad8d2, x + sx / 2, 0.55, z + sz / 2, 18, 0.75, 18)
+          box(0x1b4560, x + sx / 2, 0.78, z + sz / 2, 15.2, 0.38, 15.2)
+          box(0xd8f0ff, x + sx / 2, 2.2, z + sz / 2, 1.4, 3.2, 1.4, 0, true)
+          halo(x + sx / 2, 3.6, z + sz / 2, 0xffe4aa, 6, 0)
+          // Low stone park borders along perimeter
+          for (const side of [-1, 1]) {
+            texBox('tkStone', stoneMat, 0xd0cec8, x + sx / 2, 0.55, z + sz / 2 + side * (sz / 2 - 11.5), sx - 24, 0.9, 1.1)
+            texBox('tkStone', stoneMat, 0xd0cec8, x + sx / 2 + side * (sx / 2 - 11.5), 0.55, z + sz / 2, 1.1, 0.9, sz - 24)
+          }
+          for (let t = 0; t < 24; t++) {
+            const tx = x + 20 + rand() * (sx - 40)
+            const tz = z + 20 + rand() * (sz - 40)
+            if (Math.hypot(tx - (x + sx / 2), tz - (z + sz / 2)) < 14) continue
+            tree(tx, tz, 7 + rand() * 5, t % 2 ? 'ginkgo' : 'default', 0.25)
+          }
+          continue
+        }
+        // Sidewalk base: textured Tokyo pavers with yellow Japanese tactile paving corners on Tokyo
+        if (miami) {
+          box(0xceae95, x + sx / 2, 0.065, z + sz / 2, sx - 20, 0.19, sz - 20)
+        } else {
+          texBox('tkPaver', paverMat, 0xc8ccd4, x + sx / 2, 0.065, z + sz / 2, sx - 20, 0.19, sz - 20)
+          // Yellow Japanese tactile paving warning strips along crosswalk corners
+          for (const cx of [x + 11.2, x + sx - 11.2])
+            for (const cz of [z + 11.2, z + sz - 11.2]) {
+              box(0xd8b236, cx, 0.168, cz, 4.2, 0.025, 0.85)
+              box(0xd8b236, cx, 0.168, cz, 0.85, 0.025, 4.2)
+            }
+        }
+        // Tokyo Station Marunouchi Red-Brick landmark on west face of block (0, -1), backed by Marunouchi skyscrapers
+        if (!miami && i === 0 && j === -1) {
+          // Historic red-brick station wing facing Hibiya-dori / Imperial Palace
+          texBox('tkBrick', brickMat, 0xe8d0c8, x + 24, 9.2, z + sz / 2, 20, 18.2, sz - 30)
+          // White granite horizontal trim courses & arched window glow
+          for (const ty of [5.4, 11.2, 17.6])
+            box(0xede9e0, x + 24, ty, z + sz / 2, 20.5, 0.55, sz - 29.4)
+          for (let wz = z + 24; wz <= z + sz - 24; wz += 8.5) {
+            box(0xffe2a8, x + 13.85, 8.2, wz, 0.25, 3.2, 2.4, 0, true)
+            box(0xffe2a8, x + 13.85, 14.2, wz, 0.25, 2.6, 2.2, 0, true)
+          }
+          // Twin iconic north & south octagonal slate-roofed domes
+          for (const dz of [z + 24, z + sz - 24]) {
+            texBox('tkBrick', brickMat, 0xead4cc, x + 24, 12.5, dz, 22, 24.8, 22)
+            texBox('tkRoof', roofMat, 0x8d9aa8, x + 24, 26.8, dz, 23.2, 4.8, 23.2)
+            texBox('tkRoof', roofMat, 0x798694, x + 24, 30.8, dz, 14.5, 3.6, 14.5)
+            box(0xffe6b0, x + 24, 25.0, dz, 23.4, 0.6, 4.2, 0, true)
+          }
+          // Central Marunouchi pediment gable
+          texBox('tkBrick', brickMat, 0xecd8d0, x + 24, 15.5, z + sz / 2, 22, 12, 22)
+          texBox('tkRoof', roofMat, 0x8a97a6, x + 24, 22.8, z + sz / 2, 23.4, 3.2, 24)
+          // Modern Marunouchi skyscrapers on the east side of block (0, -1), strictly east of the lx = 64 Shinkansen viaduct corridor (keeps block solid for LOS)
+          for (let b = 0; b < 4; b++) {
+            const cx = x + 93,
+              cz = z + 22 + b * 27,
+              h = 56 + rand() * 58
+            tower(cx, cz, 36, h, 23.5)
+            // Architectural ceramic-clad lower Marunouchi podium
+            texBox('tkFacade', facadeMat, 0xcad3de, cx, 7.2, cz, 36.8, 14.4, 24.1)
+          }
+          continue
+        }
         const nx = miami ? 4 : 5,
           nz = miami ? 7 : 5,
           w = (sx - 27) / nx,
@@ -463,10 +697,30 @@ export function environment(scene, sim, glow) {
         for (let a = 0; a < nx; a++)
           for (let b = 0; b < nz; b++) {
             if (a > 0 && b > 0 && a < nx - 1 && b < nz - 1) continue
+            // Keep column a = 2 on i = 0 open above y = 6.5 m for the JR Yamanote & Shinkansen rail viaduct at lx = 64
+            if (!miami && i === 0 && a === 2) continue
             const cx = x + 13.5 + w * (a + 0.5),
               cz = z + 13.5 + d * (b + 0.5)
-            const h = miami ? 21 + rand() ** 2 * 53 : 21 + rand() ** 2 * 76
+            // Ginza Wako Clock Tower landmark at the NW corner of block (1, 0) (Ginza 4-chome crossing)
+            if (!miami && i === 1 && j === 0 && a === 0 && b === 0) {
+              texBox('tkFacade', facadeMat, 0xe4dfd4, cx, 14.5, cz, w - 0.3, 29, d - 0.3)
+              // Illuminated Art Deco limestone-framed Wako windows on all stories
+              for (let wy = 7.5; wy <= 24; wy += 5.2) {
+                box(0xffe8b8, cx, wy, cz, w + 0.02, 2.2, d - 4.2, 0, true)
+                box(0xffe8b8, cx, wy, cz, w - 4.2, 2.2, d + 0.02, 0, true)
+              }
+              box(0xebe6dc, cx, 32.5, cz, 9.5, 7.5, 9.5)
+              box(0xfff1c8, cx, 33.2, cz, 9.8, 3.4, 3.4, 0, true)
+              box(0xfff1c8, cx, 33.2, cz, 3.4, 3.4, 9.8, 0, true)
+              texBox('tkRoof', roofMat, 0x7e8a96, cx, 37.2, cz, 10.6, 2.2, 10.6)
+              continue
+            }
+            const h = miami ? 21 + rand() ** 2 * 53 : 24 + rand() ** 2 * 78
             tower(cx, cz, w - 0.3, h, d - 0.3)
+            if (!miami && (a + b + i + j) % 3 === 0) {
+              // Architectural ceramic-clad corporate podium trim above storefronts (never blank windowless full towers)
+              texBox('tkFacade', facadeMat, 0xcad3df, cx, 22.2, cz, w + 0.14, 3.4, d + 0.14)
+            }
             batch.add(
               'shop',
               boxGeo,
@@ -481,7 +735,7 @@ export function environment(scene, sim, glow) {
             )
             const color = miami
               ? 0xfff1d5
-              : [0x269bff, 0xff2767, 0x6cedff, 0xffb43e][Math.floor(rand() * 4)]
+              : [0x269bff, 0xff2767, 0xffd068, 0xff843e][Math.floor(rand() * 4)]
             box(color, cx, 4, cz, w + 0.09, 0.28, d + 0.09, 0, true)
             if (miami) continue
             for (let s of [-1, 1]) {
@@ -516,6 +770,102 @@ export function environment(scene, sim, glow) {
             }
           }
       }
+
+    // Central Tokyo Driveable Core City Underpasses (Chiyoda, Yaesu, Kasumigaseki, Showa-dori)
+    // Strictly mid-block (>= 36 m clear of intersections) and side walls strictly outside +-10.1 m!
+    if (!miami && sim.city.underpasses.length) {
+      for (const u of sim.city.underpasses) {
+        const len = u.max - u.min
+        const segs = 4
+        const segLen = len / segs
+        for (let k = 0; k < segs; k++) {
+          const mid = u.min + (k + 0.5) * segLen
+          const isZ = u.axis === 'z'
+          const cx = isZ ? u.line : mid
+          const cz = isZ ? mid : u.line
+          // Ceramic tiled side walls (outside +-10.1 m road collision width)
+          for (const side of [-1, 1]) {
+            const wx = isZ ? cx + side * 10.2 : cx
+            const wz = isZ ? cz : cz + side * 10.2
+            texBox('tkTile', tileMat, 0xd4d8de, wx, 2.75, wz, isZ ? 0.85 : segLen + 0.2, 5.5, isZ ? segLen + 0.2 : 0.85)
+            // Amber safety beacon line along tunnel wall
+            box(0xef9438, isZ ? cx + side * 9.72 : cx, 1.35, isZ ? cz : cz + side * 9.72, isZ ? 0.14 : segLen, 0.14, isZ ? segLen : 0.14, 0, true)
+            // Bright tunnel ceiling LED strip
+            box(0xfff4d8, isZ ? cx + side * 4.5 : cx, 5.26, isZ ? cz : cz + side * 4.5, isZ ? 0.34 : segLen * 0.65, 0.12, isZ ? segLen * 0.65 : 0.34, 0, true)
+          }
+          // Concrete overhead box tunnel deck (y = 5.65 m, leaves 5.35 m clear height!)
+          texBox('tkConcrete', concreteMat, 0xc8ced6, cx, 5.85, cz, isZ ? 21.4 : segLen + 0.3, 0.9, isZ ? segLen + 0.3 : 21.4)
+        }
+        // Concrete portal arch headers & proud exterior bilingual tunnel plaques coplanar with the exact warped concrete face
+        const plaqueMat = basic(0xffffff, decal(u.name.toUpperCase(), '#0b4e3c', '#f4fff7', 512, 96))
+        const isZ = u.axis === 'z'
+        for (const endPos of [u.min, u.max]) {
+          const px = isZ ? u.line : endPos
+          const pz = isZ ? endPos : u.line
+          texBox('tkConcrete', concreteMat, 0xd8dce2, px, 6.2, pz, isZ ? 22.4 : 1.3, 1.75, isZ ? 1.3 : 22.4)
+          // Match the exact left-to-right chord of the boulevard() concrete header face so the sign sits strictly 0.18 m proud
+          const sOut = endPos === u.min ? -1 : 1
+          const cL = isZ
+            ? sim.city.world(u.line - 11.2 * sOut, endPos + 0.65 * sOut)
+            : sim.city.world(endPos + 0.65 * sOut, u.line + 11.2 * sOut)
+          const cR = isZ
+            ? sim.city.world(u.line + 11.2 * sOut, endPos + 0.65 * sOut)
+            : sim.city.world(endPos + 0.65 * sOut, u.line - 11.2 * sOut)
+          const dx = cR.x - cL.x,
+            dz = cR.z - cL.z,
+            len = Math.hypot(dx, dz) || 1
+          const ux = dx / len,
+            uz = dz / len
+          const nx = -uz,
+            nz = ux
+          const mx = 0.5 * (cL.x + cR.x) + nx * 0.18
+          const mz = 0.5 * (cL.z + cR.z) + nz * 0.18
+          const my = 0.5 * (elevation(cL.x, cL.z) + elevation(cR.x, cR.z))
+          const sign = mesh(scene, new T.PlaneGeometry(10.5, 1.55), plaqueMat, mx, 6.2 + my, mz)
+          sign.rotation.y = Math.atan2(-uz, ux)
+        }
+      }
+
+      // 8 Tokyo Metro Subway Entrances recessed cleanly onto sidewalk aprons (strictly clear of roads, buildings & park walls)
+      const metroStations = [
+        [0, -2 * sz, 1, 1, 'M', '#e60012', 'OTEMACHI · 大手町'],
+        [0, -sz, 1, 1, 'M', '#e60012', 'TOKYO · 東京駅'],
+        [0, 0, 1, 1, 'H', '#b5b5ac', 'HIBIYA · 日比谷'],
+        [sx, 0, 1, 1, 'G', '#f39700', 'GINZA · 銀座'],
+        [sx, -sz, 1, -1, 'G', '#f39700', 'NIHONBASHI · 日本橋'],
+        [-sx, sz, 1, 1, 'C', '#00a650', 'KASUMIGASEKI · 霞ヶ関'],
+        [-2 * sx, -sz, -1, 1, 'Z', '#8f76d6', 'HANZOMON · 半蔵門'],
+        [sx, -2 * sz, 1, -1, 'G', '#f39700', 'KANDA · 神田'],
+      ]
+      const metroZones = []
+      for (const [ix, iz, sxDir, szDir, code, hex, label] of metroStations) {
+        const mx = ix + sxDir * 11.7
+        const mz = iz + szDir * 22.0
+        metroZones.push([mx, mz])
+        // Recessed tiled subway stairwell surround (2.4 m x 7.0 m strictly on sidewalk apron)
+        texBox('tkTile', tileMat, 0xd8dce2, mx, 0.72, mz, 2.4, 1.25, 7.0)
+        box(0x101824, mx, 0.35, mz, 1.8, 0.4, 5.8)
+        // Translucent sloped steel-and-glass canopy roof
+        box(0x283446, mx, 2.75, mz, 2.6, 0.16, 7.2)
+        for (const px of [-1.1, 1.1])
+          for (const pz of [-3.3, 3.3]) box(0x3a4658, mx + px, 1.45, mz + pz, 0.14, 2.5, 0.14)
+        // Roof-mounted support posts & street-facing canopy sign aligned strictly parallel to the avenue
+        box(0x141b26, mx, 2.35, mz - szDir * 4.1, 0.48, 4.5, 0.48)
+        box(parseInt(hex.slice(1), 16), mx, 4.1, mz - szDir * 4.1, 0.85, 0.85, 0.85, 0, true)
+        for (const pz of [-1.8, 1.8]) box(0x2e3a4c, mx, 3.05, mz + pz, 0.12, 0.55, 0.12)
+        const mPose = sim.city.pose(mx, mz, 0)
+        const mGrp = new T.Group()
+        mGrp.position.set(mPose.x, 3.38 + elevation(mPose.x, mPose.z), mPose.z)
+        mGrp.rotation.y = -mPose.yaw + (sxDir > 0 ? -PI / 2 : PI / 2)
+        scene.add(mGrp)
+        const mMat = basic(0xffffff, decal(code + '  ' + label, '#0e1726', '#f2f7ff', 512, 100))
+        mesh(mGrp, new T.BoxGeometry(5.2, 0.92, 0.16), new T.MeshLambertMaterial({ color: 0x16202e }), 0, 0, 0)
+        mesh(mGrp, new T.PlaneGeometry(5.1, 0.86), mMat, 0, 0, 0.1)
+        const mBack = mesh(mGrp, new T.PlaneGeometry(5.1, 0.86), mMat, 0, 0, -0.1)
+        mBack.rotation.y = PI
+      }
+      sim.city._metroZones = metroZones
+    }
     for (let i = -3; i <= 3; i++) {
       for (let axis = 0; axis < 2; axis++) {
         const pos = (u, v) => (axis ? [v, i * sz + u] : [i * sx + u, v])
@@ -525,9 +875,13 @@ export function environment(scene, sim, glow) {
         }
         const step = axis ? sx : sz
         for (let j = -3; j < 3; j++) {
+          // Skip closed Imperial Palace interior street segments on Tokyo
+          if (!miami && i === -1 && (j === -2 || j === -1)) continue
           const mid = (j + 0.5) * step
           for (const s of [-1, 1]) {
             stripe(0, mid + s * (step / 2 - 10.4), 19.8, 0.14, 0x34343c)
+            // Japanese white stop line (tomare bar) ahead of zebra crosswalk
+            if (!miami) stripe(-4.6 * s, mid + s * (step / 2 - 15.2), 8.2, 0.42, 0xf2f0e8)
             stripe(s * 0.115, mid, 0.104, step - 25, 0xffb22a)
             stripe(9 * s, mid, 0.165, step - 20)
             for (let k = -step / 2 + 18; k < step / 2 - 16; k += 9) stripe(4.5 * s, mid + k, 0.152, 4)
@@ -553,12 +907,31 @@ export function environment(scene, sim, glow) {
               }
             }
             const ang = (axis ? -PI / 2 : 0) + (s > 0 ? PI : 0)
+            const metroZones = sim.city._metroZones || []
             for (let k = 20; k < step - 12; k += 33) {
-              lamp(...pos(10.35 * s, mid - step / 2 + k), ang)
-              tree(
-                ...pos(12 * s, mid - step / 2 + Math.min(k + 9, step - 16)),
-                miami ? 11 + rand() * 5 : 6 + rand() * 3,
-              )
+              const [lx, lz] = pos(10.35 * s, mid - step / 2 + k)
+              // Keep lamps/trees strictly clear of core city underpasses, Imperial Palace moat parapet, rail bridge abutments, and metro entrances
+              const inUnderpass = !miami && sim.city.nearUnderpass(lx, lz, 14, 12)
+              const onPalaceMoat = !miami && sim.city.isPalace(lx, lz, 9.2)
+              const nearRailAbutment =
+                !miami &&
+                ((axis === 1 && Math.abs(lx - 64) < 7) ||
+                  (axis === 0 && Math.abs(lx) < 15 && (Math.abs(lz + 292) < 7 || Math.abs(lz - 190) < 7)))
+              const nearMetro =
+                !miami && metroZones.some(([mx, mz]) => Math.abs(lx - mx) < 4.5 && Math.abs(lz - mz) < 9.5)
+              if (!inUnderpass && !onPalaceMoat && !nearRailAbutment && !nearMetro) lamp(lx, lz, ang)
+              const [tx, tz] = pos(12 * s, mid - step / 2 + Math.min(k + 9, step - 16))
+              const treeBlocked =
+                !miami &&
+                (sim.city.nearUnderpass(tx, tz, 15, 14) ||
+                  sim.city.isPalace(tx, tz, 8.8) ||
+                  (axis === 1 && Math.abs(tx - 64) < 8) ||
+                  (axis === 0 && Math.abs(tx) < 16 && (Math.abs(tz + 292) < 8 || Math.abs(tz - 190) < 8)) ||
+                  metroZones.some(([mx, mz]) => Math.abs(tx - mx) < 5.5 && Math.abs(tz - mz) < 12.5))
+              if (treeBlocked) continue
+              const nearPalace = !miami && tx > -272 && tx < 16 && tz > -272 && tz < 16
+              const sp = miami ? 'default' : nearPalace ? 'default' : (i + j + k) % 3 === 0 ? 'default' : 'ginkgo'
+              tree(tx, tz, miami ? 11 + rand() * 5 : 6.5 + rand() * 3.2, sp)
             }
             if (s === Math.sign(i) && Math.abs(i) === 3) {
               // Support the outer line of palms with a continuous sea wall.
@@ -568,6 +941,13 @@ export function environment(scene, sim, glow) {
                 const trim = entry ? 12 : 0
                 const shift = entry ? (j === -2 || j === 0 ? -6 : 6) : 0
                 box(0xbcb3a2, x, -0.76, z + shift, axis ? step : 5, 1.55, axis ? 5 : step - trim)
+              } else {
+                // Stone waterfront seawall / Sotobori embankment on Tokyo outer perimeter
+                const [x, z] = pos(12.2 * s, mid)
+                const entry = !axis && [-2, -1, 0, 1].includes(j)
+                const trim = entry ? 12 : 0
+                const shift = entry ? (j === -2 || j === 0 ? -6 : 6) : 0
+                texBox('tkStone', stoneMat, 0xc8ccd2, x, -0.82, z + shift, axis ? step : 4.2, 1.75, axis ? 4.2 : step - trim)
               }
               // Keep both entrances to each outer road open.
               if (!axis && Math.abs(i) === 3 && [-2, -1, 0, 1].includes(j)) {
@@ -588,11 +968,43 @@ export function environment(scene, sim, glow) {
         }
       }
     }
+    // Iconic Japanese blue overhead avenue gantries (real steel posts + crossbeam + back-to-back non-mirrored plaques aligned to road tangent)
+    if (!miami) {
+      const roadSigns = [
+        [0, 34, 0, 'HIBIYA-DORI · 日比谷通り'],
+        [0, -148, 0, 'UCHIBORI-DORI · 内堀通り'],
+        [sx, 40, 0, 'CHUO-DORI · 中央通り'],
+        [2 * sx, -24, 0, 'SHOWA-DORI · 昭和通り'],
+        [-2 * sx, 20, 0, 'UCHIBORI-DORI · 半蔵門'],
+        [96, 0, PI / 2, 'HARUMI-DORI · 晴海通り'],
+      ]
+      const signBackMat = new T.MeshLambertMaterial({ color: 0x202b38 })
+      for (const [lx, lz, heading, label] of roadSigns) {
+        const pose = sim.city.pose(lx, lz, heading)
+        const gy = elevation(pose.x, pose.z)
+        const gGrp = new T.Group()
+        gGrp.position.set(pose.x, gy, pose.z)
+        gGrp.rotation.y = -pose.yaw
+        scene.add(gGrp)
+        // Twin steel gantry columns on the outer sidewalk curbs (+-10.3 m) + overhead crossbeam
+        for (const side of [-1, 1]) {
+          mesh(gGrp, new T.BoxGeometry(0.28, 7.6, 0.28), signBackMat, side * 10.3, 3.8, 0)
+        }
+        mesh(gGrp, new T.BoxGeometry(20.9, 0.24, 0.24), signBackMat, 0, 7.55, 0)
+        mesh(gGrp, new T.BoxGeometry(8.7, 1.5, 0.16), signBackMat, 0, 6.9, 0)
+        const sMat = basic(0xffffff, decal(label, '#10498e', '#f5fbff', 768, 128))
+        mesh(gGrp, new T.PlaneGeometry(8.6, 1.42), sMat, 0, 6.9, 0.1)
+        const sRear = mesh(gGrp, new T.PlaneGeometry(8.6, 1.42), sMat, 0, 6.9, -0.1)
+        sRear.rotation.y = PI
+      }
+    }
     for (let i = 0; i < 85; i++) {
       let side = i % 4,
         x = side < 2 ? (i % 2 ? 1 : -1) * (X + 50 + rand() * 60) : (rand() - 0.5) * 2 * X,
         z = side < 2 ? (rand() - 0.5) * 2 * Z : (side === 2 ? 1 : -1) * (Z + 50 + rand() * 60)
       if (x > X - 18 || Math.abs(z) < Z + 75) continue
+      // Keep Tokyo's southeast bay & Shiba Tokyo Tower clearing open
+      if (!miami && z > Z && x > -120) continue
       tower(x, z, 36, 45 + rand() * 138, 36)
     }
   } else {
@@ -816,7 +1228,9 @@ export function environment(scene, sim, glow) {
     if (miami)
       for (const mat of buildings)
         mat.color.setScalar((0.28 + 0.72 * light) * (1 - sim.climate.cloud * 0.37))
-    foliage.color.setScalar((night ? 0.78 : 0.37) + light * (night ? 0.22 : 0.63))
+    const leafShade = (night ? 0.78 : 0.37) + light * (night ? 0.22 : 0.63)
+    foliage.color.setScalar(leafShade)
+    for (const mat of extraFoliage) mat.color.setScalar(leafShade)
     animateCity?.(sim.time)
     sky(dt, camera, sun, hemi, rim, panorama)
     wind.value += dt

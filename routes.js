@@ -151,18 +151,20 @@ export function region(city) {
   route.tunnel = (s) => route.tunnels.some(([a, b]) => s >= a * route.length && s < b * route.length)
   route.name = (s) =>
     route.tunnel(s)
-      ? 'Summit tunnel'
+      ? coast
+        ? 'Summit tunnel'
+        : 'Chiyoda West Tunnel'
       : s < 0.32 * route.length
         ? coast
           ? 'Bay Expressway'
-          : 'North Expressway'
+          : 'Shuto Route 4 · Shinjuku'
         : s < 0.68 * route.length
           ? coast
             ? 'Vista Ridge'
-            : 'Cedar Pass'
+            : 'Hakone Pass'
           : coast
             ? 'Citrus Valley'
-            : 'Rice Valley'
+            : 'Tama Valley'
   return route
 }
 export function localRace(city) {

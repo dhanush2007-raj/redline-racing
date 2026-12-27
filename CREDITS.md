@@ -23,6 +23,8 @@ Both vehicles use runtime suspension movement, impact-driven mesh deformation an
 ## Environment and software
 
 - [Asphalt 02](https://polyhaven.com/a/asphalt_02) from Poly Haven, [CC0](https://polyhaven.com/license). The game uses 1K WebP-compressed diffuse, normal and packed material maps resized from the 2K source.
+- Central Tokyo architectural and surface materials from [Poly Haven](https://polyhaven.com/textures), [CC0 1.0](https://polyhaven.com/license) (resized to 512px WebP): [Japanese Stone Wall](https://polyhaven.com/a/japanese_stone_wall) (`assets/tokyo-stone.webp`), [Precast Concrete Wall](https://polyhaven.com/a/precast_concrete_wall) (`assets/tokyo-concrete.webp`), [Long White Tiles](https://polyhaven.com/a/long_white_tiles) (`assets/tokyo-tile.webp`), [Red Brick 03](https://polyhaven.com/a/red_brick_03) (`assets/tokyo-brick.webp`), [Grey Roof Tiles 02](https://polyhaven.com/a/grey_roof_tiles_02) (`assets/tokyo-roof.webp`), [Rectangular Facade Tiles](https://polyhaven.com/a/rectangular_facade_tiles) (`assets/tokyo-facade.webp`), and [Pavement 03](https://polyhaven.com/a/pavement_03) (`assets/tokyo-paver.webp`).
+- [Ginkgo-Baum détouré.png](https://commons.wikimedia.org/wiki/File:Ginkgo-Baum_d%C3%A9tour%C3%A9.png) by O.Taris, [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) (ground edge trimmed and converted to 512px WebP as `assets/tokyo-ginkgo.webp`).
 - The track selection art and the tree, pit, hotel, skyline facade and Alpine panorama textures are generated artwork.
 - Three.js r170 with GLTFLoader and BufferGeometryUtils, [MIT](vendor/LICENSE). The vendored modules use local imports.
 - meshoptimizer decoder by Arseny Kapoulkine, [MIT](vendor/meshoptimizer-LICENSE.md).

@@ -495,11 +495,28 @@ export class Simulation {
         this.cars.push(car)
       }
       for (let i = 0; i < 46; i++) {
-        const a = Math.floor(rand() * 6),
-          b = Math.floor(rand() * 6),
-          dir = i % 2 ? 1 : -1
-        const w = 1 + Math.floor(rand() * (6 - a)),
+        let a, b, w, h, valid = false
+        for (let tries = 0; tries < 12; tries++) {
+          a = Math.floor(rand() * 6)
+          b = Math.floor(rand() * 6)
+          w = 1 + Math.floor(rand() * (6 - a))
           h = 1 + Math.floor(rand() * (6 - b))
+          const ix0 = a - 3,
+            ix1 = ix0 + w,
+            iz0 = b - 3,
+            iz1 = iz0 + h
+          // Keep Tokyo city traffic loops out of the closed Imperial Palace interior (-1, -1).
+          const crossesPalace =
+            !this.city.coast &&
+            (((ix0 === -1 || ix1 === -1) && iz0 < 0 && iz1 > -2) ||
+              ((iz0 === -1 || iz1 === -1) && ix0 < 0 && ix1 > -2))
+          if (!crossesPalace) {
+            valid = true
+            break
+          }
+        }
+        if (!valid) continue
+        const dir = i % 2 ? 1 : -1
         const follow = route(
           this.city,
           (a - 3) * this.stepX,
@@ -785,7 +802,7 @@ export class Simulation {
         ]
       : [
           { loop: [[0, -1], [1, -1], [1, 1], [0, 1]], start: [0, -0.65], yaw: 0, speed: 13.5 },
-          { loop: [[-1, 0], [-1, -2], [1, -2], [1, 0]], start: [-1, 0.1], yaw: 0, speed: 13 },
+          { loop: [[-2, 0], [-2, -2], [0, -2], [0, 0]], start: [-2, 0.1], yaw: 0, speed: 13 },
           { loop: [[1, 0], [2, 0], [2, -2], [1, -2]], start: [1, -0.35], yaw: 0, speed: 14 },
           { loop: [[-2, 1], [0, 1], [0, 2], [-2, 2]], start: [-1, 1], yaw: Math.PI / 2, speed: 12.5 },
           { loop: [[2, 1], [3, 1], [3, -1], [2, -1]], start: [2, 0.6], yaw: 0, speed: 13.5 },
@@ -870,22 +887,23 @@ export class Simulation {
   locatePolice(cop) {
     const city = this.city
     if (!city) return cop
-    const mile = city.outside(cop.x, cop.z) ? city.region.nearest(cop.x, cop.z) : null
-    cop.mile = mile
-    cop.tunnel = !!mile && city.region.tunnel(mile.s)
-    cop.baseY = mile?.y || 0
-    cop.baseGrade = mile?.grade || 0
-    cop.baseYaw = mile ? mile.yaw : cop.yaw
-    roadPose(cop, cop, false, mile)
-    const surf = (cop.surface ??= {})
-    surf.x = cop.x
-    surf.y = cop.y
-    surf.z = cop.z
-    surf.yaw = cop.yaw
-    surf.grade = cop.grade
-    surf.bank = cop.bank
-    surf.slopeX = cop.slopeX
-    surf.slopeZ = cop.slopeZ
+    const surf = city.surfaceAt(cop.x, cop.z)
+    cop.mile = surf.mile
+    cop.roadBase = surf.base
+    cop.tunnel = surf.tunnel
+    cop.baseY = surf.base?.y || 0
+    cop.baseGrade = surf.base?.grade || 0
+    cop.baseYaw = surf.base ? surf.base.yaw : cop.yaw
+    roadPose(cop, cop, false, surf.base)
+    const surfOut = (cop.surface ??= {})
+    surfOut.x = cop.x
+    surfOut.y = cop.y
+    surfOut.z = cop.z
+    surfOut.yaw = cop.yaw
+    surfOut.grade = cop.grade
+    surfOut.bank = cop.bank
+    surfOut.slopeX = cop.slopeX
+    surfOut.slopeZ = cop.slopeZ
     return cop
   }
   samplePoliceSuspension(cop) {
@@ -895,7 +913,7 @@ export class Simulation {
     const c = cos(cop.yaw),
       s = sin(cop.yaw)
     sus.normalAccel = clamp(cop.normalAccel || 0, -0.88 * 9.81, 1.2 * 9.81)
-    const mile = cop.mile
+    const base = cop.roadBase
     const tunnel = cop.tunnel
     for (let i = 0; i < sus.wheels.length; i++) {
       const w = sus.wheels[i]
@@ -904,8 +922,8 @@ export class Simulation {
       const rough = roadHeight(wx, wz, false)
       w.curb = false
       w.off = false
-      if (mile) {
-        const ws = mile.s - w.mountZ * cos(cop.yaw - mile.yaw) - w.x * sin(cop.yaw - mile.yaw)
+      if (base) {
+        const ws = base.s - w.mountZ * cos(cop.yaw - base.yaw) - w.x * sin(cop.yaw - base.yaw)
         const joints = tunnel ? Math.exp(-Math.pow(sin((ws * Math.PI) / 15) * 31, 2)) * 0.006 : 0
         w.terrain = rough * 0.76 + joints
       } else if (this.city.bypass(wx, wz)) {
@@ -977,8 +995,9 @@ export class Simulation {
       const d = hypot(cop.x - p.x, cop.z - p.z)
       if (d > 750 && this.city && !this.city.outside(p.x, p.z) && !this.city.bypass(p.x, p.z)) {
         const loc = this.city.local(p.x, p.z)
-        const ix = clamp(Math.round(loc.x / this.stepX) + (i % 2 ? 2 : -2), -3, 3)
+        let ix = clamp(Math.round(loc.x / this.stepX) + (i % 2 ? 2 : -2), -3, 3)
         const iz = clamp(Math.round(loc.z / this.stepZ) + (i < 2 ? -2 : 2), -3, 3)
+        if (this.city.isBlockedNode?.(ix, iz)) ix = 0
         const wp = this.city.world(ix * this.stepX, iz * this.stepZ)
         cop.x = wp.x
         cop.z = wp.z
@@ -2026,9 +2045,11 @@ export class Simulation {
   locate() {
     const p = this.p,
       city = this.city
-    this.mile = city?.outside(p.x, p.z) ? city.region.nearest(p.x, p.z) : null
-    this.tunnel = !!this.mile && city.region.tunnel(this.mile.s)
-    roadPose(p, p, this.race, this.mile)
+    const surf = city?.surfaceAt(p.x, p.z)
+    this.mile = surf?.mile || null
+    this.roadBase = surf?.base || null
+    this.tunnel = !!surf?.tunnel
+    roadPose(p, p, this.race, this.roadBase)
   }
   boundaries() {
     const p = this.p

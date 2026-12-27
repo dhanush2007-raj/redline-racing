@@ -81,6 +81,11 @@ export class Lite {
             if (i % 8 === 0) for (const side of [-1, 1]) ribbon(start, end, 0.17, side * 4.5, '#e1e3dc')
             if (sim.city.region.tunnel(a.s))
               for (const side of [-1, 1]) ribbon(start, end, 0.39, side * 8, '#ffc474')
+          } else if (line === sim.city.path && !sim.city.coast) {
+            ribbon(start, end, 20, -10, '#343846')
+            if (i % 8 === 0) for (const side of [-1, 1]) ribbon(start, end, 0.17, side * 4.5, '#e1e3dc')
+            if (sim.city.bypassTunnel(a.s))
+              for (const side of [-1, 1]) ribbon(start, end, 0.39, side * 8, '#ffc474')
           }
           ribbon(start, end, 0.2, 0, '#ffbc49')
           for (const side of [-1, 1]) ribbon(start, end, 0.19, side * 9, '#ecedee')
@@ -239,6 +244,7 @@ export class Lite {
     if (!race) {
       for (let i = -3; i < 3; i++)
         for (let j = -3; j < 3; j++) {
+          if (!sim.city.coast && i >= -2 && i <= -1 && j >= -2 && j <= -1) continue
           const x = i * sim.stepX + 12,
             z = j * sim.stepZ + 12,
             u = x + sim.stepX - 24,
