@@ -1,10 +1,11 @@
 /* ==========================================================================
-   REDLINE TOP-LAYER CUSTOM SMALL POINTER (P2PDrop Architecture + Acid-Lime Box Theme)
+   REDLINE TOP-LAYER CUSTOM SMALL POINTER
    - Dual popover="manual" layers (#cursorRipples + #customCursor) strictly on top of
-     every <dialog>, open custom dropdown (.rl-select-menu), #loading, HUD & 3D canvas
-   - Simple, compact 18px dart pointer (zero outer corner brackets)
-   - Full custom features: hover morph, high contrast on lime surfaces, click recoil +
-     expanding ripple, text I-beam, pulsing drag aura + bottom [ ‹ › ] pill, win celebration
+     every <dialog>, dialog::backdrop, open dropdown (.rl-select-menu), #loading,
+     fullscreen container, HUD & 3D canvas in the browser Top Layer stack
+   - Compact 18px dart pointer (zero outer corner brackets)
+   - Hover morph, high contrast on lime surfaces, click recoil + expanding ripple,
+     text I-beam, slider resize arrows, pulsing drag aura + [ ‹ › ] pill, win bursts
    ========================================================================== */
 
 .custom-cursor,
@@ -22,37 +23,50 @@
   background: transparent;
 }
 
-@media (hover: hover) and (pointer: fine) {
+@media (any-hover: hover) and (any-pointer: fine) {
   html.custom-cursor-ready,
   html.custom-cursor-ready *,
   html.custom-cursor-ready *::before,
   html.custom-cursor-ready *::after,
+  html.custom-cursor-ready ::backdrop,
   html.custom-cursor-ready dialog,
+  html.custom-cursor-ready dialog::backdrop,
   html.custom-cursor-ready dialog *,
+  html.custom-cursor-ready :modal,
+  html.custom-cursor-ready :modal::backdrop,
+  html.custom-cursor-ready :modal *,
+  html.custom-cursor-ready :popover-open,
+  html.custom-cursor-ready :popover-open::backdrop,
+  html.custom-cursor-ready :popover-open *,
   html.custom-cursor-ready .rl-select-menu,
   html.custom-cursor-ready .rl-select-menu *,
+  html.custom-cursor-ready select::picker(select),
+  html.custom-cursor-ready select::picker(select) *,
   html.custom-cursor-ready .slider-box input[type='range']::-webkit-slider-thumb,
   html.custom-cursor-ready .slider-box input[type='range']::-webkit-slider-runnable-track,
   html.custom-cursor-ready .slider-box input[type='range']::-moz-range-thumb,
-  html.custom-cursor-ready .slider-box input[type='range']::-moz-range-track {
+  html.custom-cursor-ready .slider-box input[type='range']::-moz-range-track,
+  html.custom-cursor-ready ::-webkit-scrollbar,
+  html.custom-cursor-ready ::-webkit-scrollbar-thumb,
+  html.custom-cursor-ready ::-webkit-scrollbar-track {
     cursor: none !important;
   }
 
-  .custom-cursor,
   .custom-cursor:popover-open {
     display: block;
     position: fixed;
     margin: 0;
+    padding: 0;
+    border: 0;
     inset: 0 auto auto 0;
     width: 1px;
     height: 1px;
     z-index: 2147483647;
     pointer-events: none;
     opacity: 0;
-    will-change: transform, opacity;
-    transition: opacity 150ms ease;
+    will-change: transform;
+    contain: layout style;
   }
-  .custom-cursor.visible,
   .custom-cursor.visible:popover-open {
     opacity: 1;
   }
@@ -305,11 +319,12 @@
   }
 
   /* Top-layer click ripple + win celebration burst container */
-  .cursor-ripples,
   .cursor-ripples:popover-open {
     display: block;
     position: fixed;
     margin: 0;
+    padding: 0;
+    border: 0;
     inset: 0;
     width: 100vw;
     height: 100vh;

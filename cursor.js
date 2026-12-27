@@ -1,11 +1,10 @@
 // Redline Racing Top-Layer Custom Cursor & Custom Dropdown Stack
-// Architecture adapted from P2PDrop's proven dual-popover top-layer pointer:
 // - Dual popover="manual" layers (#cursorRipples + #customCursor) promoted strictly above
-//   every <dialog>, open custom dropdown menu (.rl-select-menu), #loading, HUD, and 3D canvas
+//   every <dialog>, dialog::backdrop, open dropdown (.rl-select-menu), #loading,
+//   fullscreen container, HUD, and 3D canvas in the browser Top Layer stack
 // - Compact 18px simple rounded dart arrow (zero outer corner brackets)
-// - Full custom cursor features: hover morph, high-contrast over lime buttons, click recoil +
-//   expanding ripple, text I-beam, grab/orbit pulsing aura + bottom [ ‹ › ] drag pill, and
-//   win celebration confetti/shockwaves + badge (never duplicating on-screen loading/progress)
+// - Hover morph, high contrast on lime buttons, click recoil + expanding ripple,
+//   text I-beam, slider resize arrows, grab aura + bottom [ ‹ › ] pill, win bursts
 
 const ARROW_PATH =
   'M4.4 2.8 L20.6 9.8 Q22.2 10.6 20.8 11.7 L14.2 14.4 Q13.4 14.8 13.0 15.6 L10.8 21.2 Q9.9 22.8 8.9 21.1 L2.7 4.4 Q2.1 2.4 4.4 2.8 Z'
@@ -47,14 +46,15 @@ export function initCustomCursor() {
   if (window.__redlineCursorInstance) return window.__redlineCursorInstance
 
   const supportsPopover = typeof HTMLElement !== 'undefined' && typeof HTMLElement.prototype.showPopover === 'function'
-  const isFinePointer = () => !window.matchMedia || window.matchMedia('(hover: hover) and (pointer: fine)').matches
+  const isFinePointer = () => !window.matchMedia || window.matchMedia('(any-hover: hover) and (any-pointer: fine)').matches
   const isReduced = () => !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
 
-  // 1. Create dual top-layer popover containers (exact P2PDrop architecture)
+  // 1. Create dual top-layer popover containers (#cursorRipples below #customCursor)
   const ripplesEl = document.createElement('div')
   ripplesEl.id = 'cursorRipples'
   ripplesEl.className = 'cursor-ripples'
   ripplesEl.setAttribute('aria-hidden', 'true')
+  ripplesEl.dataset.rlTopCursor = '1'
   if (supportsPopover) ripplesEl.setAttribute('popover', 'manual')
 
   const cursorEl = document.createElement('div')
@@ -62,6 +62,7 @@ export function initCustomCursor() {
   cursorEl.className = 'custom-cursor'
   cursorEl.setAttribute('aria-hidden', 'true')
   cursorEl.dataset.state = 'default'
+  cursorEl.dataset.rlTopCursor = '1'
   if (supportsPopover) cursorEl.setAttribute('popover', 'manual')
 
   cursorEl.innerHTML =
@@ -96,27 +97,88 @@ export function initCustomCursor() {
   let rafId = 0
   let lastFrame = 0
   let lastTrailTime = 0
+  let topLayerSeq = 0
+  let promotedSeq = -1
+  let promoting = false
 
   const particles = []
   const MAX_PARTICLES = 52
 
-  function promoteCursorToTopLayer() {
-    if (!cursorEnabled || !supportsPopover) return
-    try {
-      if (ripplesEl.matches(':popover-open')) ripplesEl.hidePopover()
-      ripplesEl.showPopover()
-    } catch {}
-    try {
-      if (cursorEl.matches(':popover-open')) cursorEl.hidePopover()
-      cursorEl.showPopover()
-    } catch {}
+  const NON_CONTAINER_TAGS = new Set(['CANVAS', 'VIDEO', 'IMG', 'IFRAME', 'INPUT', 'TEXTAREA', 'SELECT'])
+
+  function ensureTopLayerHost() {
+    const fsEl = document.fullscreenElement
+    const desiredHost =
+      fsEl && fsEl instanceof Element && !NON_CONTAINER_TAGS.has(fsEl.tagName) ? fsEl : document.body
+    if (!desiredHost) return
+    if (ripplesEl.parentNode !== desiredHost || cursorEl.parentNode !== desiredHost) {
+      try {
+        if (ripplesEl.matches(':popover-open')) ripplesEl.hidePopover()
+      } catch {}
+      try {
+        if (cursorEl.matches(':popover-open')) cursorEl.hidePopover()
+      } catch {}
+      desiredHost.append(ripplesEl, cursorEl)
+      promotedSeq = -1
+    }
   }
+
+  function bumpTopLayer() {
+    topLayerSeq++
+    if (cursorEnabled) promoteCursorToTopLayer(false)
+  }
+
+  function promoteCursorToTopLayer(force = false) {
+    if (!cursorEnabled || !supportsPopover || promoting) return
+    ensureTopLayerHost()
+    const bothOpen = cursorEl.matches(':popover-open') && ripplesEl.matches(':popover-open')
+    if (!force && bothOpen && promotedSeq === topLayerSeq) return
+    promoting = true
+    try {
+      try {
+        if (ripplesEl.matches(':popover-open')) ripplesEl.hidePopover()
+        ripplesEl.showPopover()
+      } catch {}
+      try {
+        if (cursorEl.matches(':popover-open')) cursorEl.hidePopover()
+        cursorEl.showPopover()
+      } catch {}
+      if (cursorEl.matches(':popover-open')) {
+        promotedSeq = topLayerSeq
+      }
+    } finally {
+      promoting = false
+    }
+  }
+
+  // Intercept every browser Top Layer entry globally so #customCursor always stays #1 topmost
+  if (supportsPopover && !window.__redlineTopLayerHooked) {
+    window.__redlineTopLayerHooked = true
+    if (typeof HTMLDialogElement !== 'undefined' && typeof HTMLDialogElement.prototype.showModal === 'function') {
+      const origShowModal = HTMLDialogElement.prototype.showModal
+      HTMLDialogElement.prototype.showModal = function patchedShowModal(...args) {
+        const res = origShowModal.apply(this, args)
+        window.__redlineBumpTopLayer?.()
+        return res
+      }
+    }
+    const origShowPopover = HTMLElement.prototype.showPopover
+    HTMLElement.prototype.showPopover = function patchedShowPopover(...args) {
+      const res = origShowPopover.apply(this, args)
+      if (!this?.dataset?.rlTopCursor) {
+        window.__redlineBumpTopLayer?.()
+      }
+      return res
+    }
+  }
+  window.__redlineBumpTopLayer = bumpTopLayer
 
   function disableCustomCursor() {
     cursorEnabled = false
     visible = false
     draggingCanvas = false
     grabbingSlider = false
+    promotedSeq = -1
     document.documentElement.classList.remove('custom-cursor-ready')
     cursorEl.classList.remove(
       'visible',
@@ -130,20 +192,36 @@ export function initCustomCursor() {
       'is-text',
       'is-win',
     )
+    if (supportsPopover) {
+      try {
+        if (cursorEl.matches(':popover-open')) cursorEl.hidePopover()
+      } catch {}
+      try {
+        if (ripplesEl.matches(':popover-open')) ripplesEl.hidePopover()
+      } catch {}
+    }
   }
 
   function activateOnFirstMouse() {
     if (cursorEnabled || !supportsPopover || !isFinePointer()) return
     cursorEnabled = true
-    document.documentElement.classList.add('custom-cursor-ready')
-    promoteCursorToTopLayer()
+    promoteCursorToTopLayer(true)
+    if (cursorEl.matches(':popover-open')) {
+      document.documentElement.classList.add('custom-cursor-ready')
+    } else {
+      cursorEnabled = false
+    }
   }
 
   function updatePos(nx, ny) {
-    x = nx
-    y = ny
-    if (cursorEnabled && supportsPopover && (!cursorEl.matches(':popover-open') || !ripplesEl.matches(':popover-open'))) {
-      promoteCursorToTopLayer()
+    x = Math.round(nx)
+    y = Math.round(ny)
+    if (
+      cursorEnabled &&
+      supportsPopover &&
+      (promotedSeq !== topLayerSeq || !cursorEl.matches(':popover-open') || !ripplesEl.matches(':popover-open'))
+    ) {
+      promoteCursorToTopLayer(true)
     }
     cursorEl.style.transform = `translate3d(${x}px, ${y}px, 0)`
     visible = true
@@ -327,8 +405,8 @@ export function initCustomCursor() {
     if (!rafId) rafId = requestAnimationFrame(tick)
   }
 
-  // 2. Custom Top-Layer Box Dropdowns (P2PDrop pattern: dropdown opens as top-layer popover,
-  //    then promoteCursorToTopLayer() places #customCursor strictly ON TOP of the open menu!)
+  // 2. Custom Top-Layer Box Dropdowns (dropdown opens as top-layer popover,
+  //    then promoteCursorToTopLayer() places #customCursor strictly ON TOP of the open menu)
   const selectControllers = []
   let openSelectCtrl = null
 
@@ -536,64 +614,82 @@ export function initCustomCursor() {
     dlg.addEventListener('scroll', () => closeAllSelects(false), { passive: true })
   })
 
-  // 3. Pointer event listeners (exact P2PDrop flow + Redline drag/slider/win states)
-  window.addEventListener(
-    'pointermove',
-    (e) => {
-      if (e.pointerType !== 'mouse') return
-      activateOnFirstMouse()
-      updatePos(e.clientX, e.clientY)
-      const tgt = e.target instanceof Element ? e.target : null
-      const isText = !!(tgt && tgt.closest(TEXT_SEL))
-      const isSlider = !isText && !!(tgt && tgt.closest(".slider-box, input[type='range']"))
-      const isPtr = !isText && !!(tgt && tgt.closest(INTERACTIVE_SEL))
-      const isOnLime = !isText && !!(tgt && tgt.closest(ON_LIME_SEL))
+  // 3. Capture-phase pointer listeners so no inner handler/capture can block top-layer tracking
+  function handlePointerMove(e) {
+    if (e.pointerType === 'touch') {
+      disableCustomCursor()
+      return
+    }
+    if (e.pointerType && e.pointerType !== 'mouse') return
+    activateOnFirstMouse()
+    if (!cursorEnabled) return
+    updatePos(e.clientX, e.clientY)
+    const tgt = e.target instanceof Element ? e.target : document.elementFromPoint?.(x, y)
+    const isText = !!(tgt && tgt.closest(TEXT_SEL))
+    const isSlider = !isText && !!(tgt && tgt.closest(".slider-box, input[type='range']"))
+    const isPtr = !isText && !!(tgt && tgt.closest(INTERACTIVE_SEL))
+    const isOnLime = !isText && !!(tgt && tgt.closest(ON_LIME_SEL))
 
-      cursorEl.classList.toggle('is-text', isText)
-      cursorEl.classList.toggle('is-slider', isSlider || grabbingSlider)
-      cursorEl.classList.toggle('is-slider-drag', grabbingSlider)
-      cursorEl.classList.toggle('is-pointer', isPtr && !isSlider && !grabbingSlider)
-      cursorEl.classList.toggle('is-on-lime', isOnLime && !isSlider && !grabbingSlider)
-      cursorEl.classList.toggle('is-grabbing', draggingCanvas)
-      syncWinState()
+    cursorEl.classList.toggle('is-text', isText)
+    cursorEl.classList.toggle('is-slider', isSlider || grabbingSlider)
+    cursorEl.classList.toggle('is-slider-drag', grabbingSlider)
+    cursorEl.classList.toggle('is-pointer', isPtr && !isSlider && !grabbingSlider)
+    cursorEl.classList.toggle('is-on-lime', isOnLime && !isSlider && !grabbingSlider)
+    cursorEl.classList.toggle('is-grabbing', draggingCanvas)
+    syncWinState()
 
-      const now = performance.now()
-      if (!isReduced() && now < winUntil && now - lastTrailTime > 55) {
-        lastTrailTime = now
-        spawnParticle({
-          kind: 'spark',
-          x: x + 3,
-          y: y + 3,
-          vx: (Math.random() - 0.5) * 40,
-          vy: -22 - Math.random() * 30,
-          g: 160,
-          drag: 0.94,
-          life: 0.42,
-          color: WIN_COLORS[Math.floor(Math.random() * WIN_COLORS.length)],
-          size: 4.5 + Math.random() * 2,
-          scale0: 0.9,
-          scale1: 0.1,
-        })
-      }
-    },
-    { passive: true },
-  )
+    const now = performance.now()
+    if (!isReduced() && now < winUntil && now - lastTrailTime > 55) {
+      lastTrailTime = now
+      spawnParticle({
+        kind: 'spark',
+        x: x + 3,
+        y: y + 3,
+        vx: (Math.random() - 0.5) * 40,
+        vy: -22 - Math.random() * 30,
+        g: 160,
+        drag: 0.94,
+        life: 0.42,
+        color: WIN_COLORS[Math.floor(Math.random() * WIN_COLORS.length)],
+        size: 4.5 + Math.random() * 2,
+        scale0: 0.9,
+        scale1: 0.1,
+      })
+    }
+  }
 
-  window.addEventListener('touchstart', disableCustomCursor, { passive: true })
+  window.addEventListener('pointermove', handlePointerMove, { capture: true, passive: true })
+  window.addEventListener('pointerover', handlePointerMove, { capture: true, passive: true })
+  document.documentElement.addEventListener('pointerenter', handlePointerMove, { passive: true })
+
+  window.addEventListener('touchstart', disableCustomCursor, { capture: true, passive: true })
   window.addEventListener('focus', () => {
-    if (cursorEnabled) promoteCursorToTopLayer()
+    if (cursorEnabled) promoteCursorToTopLayer(false)
   })
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && cursorEnabled) promoteCursorToTopLayer()
+    if (!document.hidden && cursorEnabled) promoteCursorToTopLayer(false)
   })
   document.addEventListener('fullscreenchange', () => {
-    if (cursorEnabled) promoteCursorToTopLayer()
+    bumpTopLayer()
   })
+  document.addEventListener(
+    'toggle',
+    (e) => {
+      if (e.newState === 'open' && e.target !== cursorEl && e.target !== ripplesEl) {
+        bumpTopLayer()
+      }
+    },
+    true,
+  )
 
   window.addEventListener(
     'pointerdown',
     (e) => {
-      if (e.pointerType !== 'mouse') return
+      if (e.pointerType === 'touch') {
+        disableCustomCursor()
+        return
+      }
+      if (e.pointerType && e.pointerType !== 'mouse') return
       activateOnFirstMouse()
       if (!cursorEnabled) return
       updatePos(e.clientX, e.clientY)
@@ -608,7 +704,7 @@ export function initCustomCursor() {
       syncWinState()
       spawnClickRipple(e.clientX, e.clientY, performance.now() < winUntil || !!(tgt && tgt.closest(ON_LIME_SEL)))
     },
-    { passive: true },
+    { capture: true, passive: true },
   )
 
   const clearPress = () => {
@@ -619,8 +715,8 @@ export function initCustomCursor() {
     cursorEl.classList.toggle('is-slider', !!(under && under.closest(".slider-box, input[type='range']")))
     syncWinState()
   }
-  window.addEventListener('pointerup', clearPress, { passive: true })
-  window.addEventListener('pointercancel', clearPress, { passive: true })
+  window.addEventListener('pointerup', clearPress, { capture: true, passive: true })
+  window.addEventListener('pointercancel', clearPress, { capture: true, passive: true })
   document.addEventListener('mouseleave', () => {
     visible = false
     cursorEl.classList.remove('visible')
@@ -634,10 +730,17 @@ export function initCustomCursor() {
 
   // Keep cursor strictly above <dialog> modals and #loading whenever they open/show
   if (supportsPopover && typeof MutationObserver !== 'undefined') {
-    const mo = new MutationObserver(() => {
+    const mo = new MutationObserver((records) => {
       if (!document.querySelector('dialog[open]')) closeAllSelects(false)
+      let opened = false
+      for (const r of records) {
+        if (r.type === 'attributes' && r.target instanceof Element) {
+          if (r.attributeName === 'open' && r.target.hasAttribute('open')) opened = true
+          if (r.attributeName === 'hidden' && !r.target.hasAttribute('hidden')) opened = true
+        }
+      }
       if (cursorEnabled) {
-        promoteCursorToTopLayer()
+        if (opened) promoteCursorToTopLayer(false)
         syncWinState()
       }
     })
@@ -653,18 +756,19 @@ export function initCustomCursor() {
   const api = {
     setLoading(isLoading) {
       if (isLoading) closeAllSelects(false)
-      if (isLoading && cursorEnabled) promoteCursorToTopLayer()
+      if (isLoading && cursorEnabled) promoteCursorToTopLayer(false)
       syncWinState()
     },
     celebrate,
     setDriving() {},
-    promoteTopLayer: promoteCursorToTopLayer,
+    promoteTopLayer: () => promoteCursorToTopLayer(false),
     syncSelects,
     closeSelects: closeAllSelects,
     getState() {
       return {
         active: cursorEnabled,
         visible,
+        topLayerOpen: supportsPopover ? cursorEl.matches(':popover-open') && ripplesEl.matches(':popover-open') : false,
         state: cursorEl.dataset.state,
         celebrating: performance.now() < winUntil,
         openSelect: openSelectCtrl ? openSelectCtrl.selectEl.id : null,

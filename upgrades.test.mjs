@@ -1915,7 +1915,7 @@ test('custom motorsport cursor, actions, loader sync, win celebrations, and 3-sl
   assert(credits.includes("from './cursor.js'"))
   assert(js.includes("from './cursor.js'"))
 
-  // 2. P2PDrop-style dual top-layer popover cursor (#cursorRipples + #customCursor):
+  // 2. Dual top-layer popover cursor (#cursorRipples + #customCursor):
   //    compact 18px simple dart, zero corner brackets, custom top-layer dropdowns (.rl-select-menu)
   //    so cursor stays strictly ON TOP of open dropdowns & dialogs, click ripples, text I-beam,
   //    pulsing grab aura + bottom [ ‹ › ] pill, no duplicated loading/progress, win celebration
@@ -1923,6 +1923,10 @@ test('custom motorsport cursor, actions, loader sync, win celebrations, and 3-sl
   assert(cursorJs.includes('function promoteCursorToTopLayer'))
   assert(cursorJs.includes("ripplesEl.setAttribute('popover', 'manual')"))
   assert(cursorJs.includes("cursorEl.setAttribute('popover', 'manual')"))
+  assert(cursorJs.includes('HTMLDialogElement.prototype.showModal'))
+  assert(cursorJs.includes('HTMLElement.prototype.showPopover'))
+  assert(cursorJs.includes('document.fullscreenElement'))
+  assert(cursorJs.includes('{ capture: true, passive: true }'))
   assert(cursorJs.includes('function enhanceSelect'))
   assert(cursorJs.includes("selectEl.closest('dialog')"), 'Custom dropdown menus inside modal <dialog> must stay inside the dialog subtree so showModal() does not mark them inert')
   assert(cursorJs.includes('function celebrate'))
@@ -1938,6 +1942,9 @@ test('custom motorsport cursor, actions, loader sync, win celebrations, and 3-sl
   assert(cursorCss.includes('.cursor-resize-x'))
   assert(cursorCss.includes('::-webkit-slider-thumb'))
   assert(cursorCss.includes('::-moz-range-thumb'))
+  assert(cursorCss.includes('dialog::backdrop'))
+  assert(cursorCss.includes(':popover-open::backdrop'))
+  assert(cursorCss.includes('any-hover: hover'))
   assert(cursorCss.includes('.custom-cursor:popover-open'))
   assert(cursorCss.includes('.cursor-ripples:popover-open'))
   assert(cursorCss.includes('.rl-select-menu:popover-open'))
