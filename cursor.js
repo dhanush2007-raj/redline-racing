@@ -142,6 +142,9 @@ export function initCustomCursor() {
   function updatePos(nx, ny) {
     x = nx
     y = ny
+    if (cursorEnabled && supportsPopover && (!cursorEl.matches(':popover-open') || !ripplesEl.matches(':popover-open'))) {
+      promoteCursorToTopLayer()
+    }
     cursorEl.style.transform = `translate3d(${x}px, ${y}px, 0)`
     visible = true
     cursorEl.classList.add('visible')
@@ -577,7 +580,15 @@ export function initCustomCursor() {
   )
 
   window.addEventListener('touchstart', disableCustomCursor, { passive: true })
-  window.addEventListener('error', disableCustomCursor)
+  window.addEventListener('focus', () => {
+    if (cursorEnabled) promoteCursorToTopLayer()
+  })
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && cursorEnabled) promoteCursorToTopLayer()
+  })
+  document.addEventListener('fullscreenchange', () => {
+    if (cursorEnabled) promoteCursorToTopLayer()
+  })
 
   window.addEventListener(
     'pointerdown',

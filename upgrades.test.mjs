@@ -1831,20 +1831,21 @@ test('unified motorsport box theme covers all dropdowns, thumb-mounted slider bo
   const js = fs.readFileSync(path.join(repoDir, 'main.js'), 'utf8')
   const credits = fs.readFileSync(path.join(repoDir, 'credits.html'), 'utf8')
 
-  // 1. Accessible dialog labelling & sequential 3-slash logo loader (NO progress bar on loading screen)
+  // 1. Accessible dialog labelling & single-line /// REDLINE colour-fill loader (no progress bar, steady 3 slashes)
   assert(/<dialog[^>]*id="panel"[^>]*aria-labelledby="panelTitle"/.test(html))
   assert(/<h2[^>]*id="panelTitle"/.test(html))
-  assert(!html.includes('load-bar'), 'Loading screen must NOT show a progress bar')
+  assert(!html.includes('load-bar'), 'Loading screen must NOT show a separate progress bar')
   assert(!css.includes('.load-bar'), 'Legacy .load-bar CSS must be removed')
 
-  const loadingMatch = html.match(/<div id="loading"[\s\S]*?<\/div>\s*<dialog/)
+  const loadingMatch = html.match(/<div\s+id="loading"[\s\S]*?<\/div>\s*<dialog/)
   assert(loadingMatch, '#loading container must exist')
   const loadingMarkup = loadingMatch[0]
-  const slashCount = (loadingMarkup.match(/class="slash"/g) || []).length
-  assert.equal(slashCount, 3, 'Loading logo must split the 3 slashes into 3 separate animated paths')
-  const brandIdx = loadingMarkup.indexOf('REDLINE')
+  assert(loadingMarkup.includes('role="progressbar"'), '#loading must expose progressbar semantics')
+  assert(loadingMarkup.includes('load-lockup-base') && loadingMarkup.includes('load-lockup-fill'), '#loading must render ghost base + colour-fill lockup layers')
+  assert(!loadingMarkup.includes('class="slash"'), 'Three logo slashes must stay steady as-is (no staggered bouncing slashes)')
+  const lockupIdx = loadingMarkup.indexOf('REDLINE')
   const pctIdx = loadingMarkup.indexOf('id="loadPct"')
-  assert(brandIdx > 0 && pctIdx > brandIdx, 'Loading percentage (#loadPct) must appear directly below REDLINE')
+  assert(lockupIdx > 0 && pctIdx > lockupIdx, 'Loading percentage (#loadPct) must appear below the single-line /// REDLINE lockup')
 
   // 2. All 5 progressive sliders wrapped in .slider-box with thumb-mounted .slider-thumb-val outputs
   for (const [rangeId, outId] of [
@@ -1945,15 +1946,18 @@ test('custom motorsport cursor, actions, loader sync, win celebrations, and 3-sl
 
   // 3. Real loading progress callbacks wired through launch -> world -> garage -> audio -> cursor
   assert(js.includes('function setLoadProgress'))
+  assert(js.includes("'--load-pct'"))
   assert(js.includes('cursor.setLoading(true'))
   assert(js.includes('cursor.celebrate('))
   assert(worldJs.includes('async build(sim, quality, onProgress)'))
   assert(garageJs.includes('export async function roadCar(f1, night, glow, onProgress)'))
   assert(audioJs.includes('async prepare(race, onProgress)'))
 
-  // 4. Sequential 3-slash animation uses sibling-index() with @supports fallback and reduced-motion override
-  assert(css.includes('@supports (animation-delay: calc(sibling-index() * 0.1s))'))
-  assert(css.includes('@supports not (animation-delay: calc(sibling-index() * 0.1s))'))
-  assert(css.includes('@keyframes slashWave'))
-  assert(css.includes('@keyframes slashWaveCalm'))
+  // 4. Single-line /// REDLINE colour-fill clip-path + reduced-motion support + self-healing top-layer cursor promotion
+  assert(css.includes('.load-lockup-fill'))
+  assert(css.includes('clip-path: inset('))
+  assert(css.includes('--load-pct'))
+  assert(!css.includes('@keyframes slashWave'), 'Old bouncing 3-slash animation must be replaced by colour-fill loading')
+  assert(cursorJs.includes("fullscreenchange"))
+  assert(cursorJs.includes("!cursorEl.matches(':popover-open')"))
 })

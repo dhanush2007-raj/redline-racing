@@ -567,8 +567,11 @@ let last = 0,
 function setLoadProgress(pct, status) {
   const val = Math.round(clamp(pct, 0, 100))
   loadPeak = Math.max(loadPeak, val)
+  const loadingEl = $('loading')
   $('loadPct').textContent = loadPeak + '%'
-  $('loading').dataset.progress = String(loadPeak)
+  loadingEl.dataset.progress = String(loadPeak)
+  loadingEl.setAttribute('aria-valuenow', String(loadPeak))
+  loadingEl.style.setProperty('--load-pct', loadPeak + '%')
   if (status) $('loadStatus').textContent = status
   cursor.setLoading(true, loadPeak)
 }
@@ -638,7 +641,7 @@ async function launch() {
     prevGear = 1
     setLoadProgress(100, 'Ready')
     renderGame(0)
-    await new Promise((resolve) => setTimeout(resolve, 110))
+    await new Promise((resolve) => setTimeout(resolve, 210))
     resume()
     for (const k of heldDuringLoad) action(k, true)
   } catch (err) {
